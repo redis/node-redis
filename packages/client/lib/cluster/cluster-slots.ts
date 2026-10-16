@@ -528,6 +528,20 @@ export default class RedisClusterSlots<
       }
 
       this.nodeByAddress.set(address, node);
+    } else if (node.readonly !== readonly) {
+      node.readonly = readonly;
+
+      if (readonly && node.client) {
+        const { client } = node;
+        if (client.isOpen) client.close().catch(() => client.destroy());
+        node.client = undefined;
+        // the pending connect belongs to the client just closed
+        node.connectPromise = undefined;
+
+        if (eagerConnent) {
+          promises.push(this.#createNodeClient(node));
+        }
+      }
     }
 
     if (!addressesInUse.has(address)) {
@@ -571,8 +585,12 @@ export default class RedisClusterSlots<
 
   #createNodeClient(node: ShardNode<M, F, S, RESP, TYPE_MAPPING>, readonly?: boolean) {
     const client = node.client = this.#createClient(node, readonly);
-    return node.connectPromise = client.connect()
-      .finally(() => node.connectPromise = undefined);
+    const connectPromise: Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>> = node.connectPromise = client.connect()
+      .finally(() => {
+        // a newer client of this node may own `connectPromise` by now
+        if (node.connectPromise === connectPromise) node.connectPromise = undefined;
+      });
+    return connectPromise;
   }
 
   nodeClient(node: ShardNode<M, F, S, RESP, TYPE_MAPPING>): Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>> {

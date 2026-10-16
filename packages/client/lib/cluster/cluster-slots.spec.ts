@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
 import { RedisClusterClientOptions } from './index';
-import RedisClusterSlots from './cluster-slots';
+import RedisClusterSlots, { ShardNode } from './cluster-slots';
+import RedisClient from '../client';
 
 describe('RedisClusterSlots', () => {
   describe('initialization', () => {
@@ -53,5 +54,38 @@ describe('RedisClusterSlots', () => {
         slots.getRandomNode()
         slots.getRandomNode()
       });
+  });
+
+  describe('nodeClient', () => {
+    it('should keep the newer connectPromise when an older connect settles', async () => {
+      const connects: Array<() => void> = [];
+      const originalConnect = RedisClient.prototype.connect;
+      RedisClient.prototype.connect = function (this: any) {
+        return new Promise(resolve => connects.push(() => resolve(this)));
+      } as any;
+
+      try {
+        const slots = new RedisClusterSlots({ rootNodes: [] }, () => true);
+        const node = { address: 'localhost:30001', host: 'localhost', port: 30001, readonly: false } as ShardNode<any, any, any, any, any>;
+
+        const first = slots.nodeClient(node);
+        // a demotion closes the client and clears the node
+        node.client = undefined;
+        node.connectPromise = undefined;
+        const second = slots.nodeClient(node);
+        assert.notEqual(first, second);
+
+        connects[0]();
+        await first;
+        assert.equal(node.connectPromise, second);
+        assert.equal(slots.nodeClient(node), second);
+
+        connects[1]();
+        assert.equal(await second, node.client);
+        assert.equal(node.connectPromise, undefined);
+      } finally {
+        RedisClient.prototype.connect = originalConnect;
+      }
+    });
   });
 });
