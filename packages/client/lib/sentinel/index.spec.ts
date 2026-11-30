@@ -1656,10 +1656,13 @@ describe('legacy tests', () => {
       });
       await sentinel.connect();
 
-      const backgroundError = once(sentinel, 'error');
+      // Stopping the sentinels emits more than one error. Keep the listener
+      // until teardown, so a later error does not go unhandled.
+      const client = sentinel;
+      const backgroundError = new Promise<unknown>(resolve => client.on('error', resolve));
       await Promise.all(frame.getAllSentinelsPort().map(port => frame.stopSentinel(port.toString())));
 
-      const [err] = await Promise.race([
+      const err = await Promise.race([
         backgroundError,
         setTimeout(5000).then(() => {
           throw new Error('background rediscovery did not surface an error');
