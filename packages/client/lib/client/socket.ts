@@ -426,7 +426,9 @@ export default class RedisSocket extends EventEmitter {
 
     if (!this.#isOpen) {
       this.#emitError(err);
-      this.emit('end');
+      if (socket) {
+        this.emit('end');
+      }
       return;
     }
 

@@ -960,5 +960,37 @@ describe('Socket', () => {
         await server.close();
       }
     });
+
+    it('emits end only once when socket.signal aborts and destroy() is called in the same turn', async function () {
+      this.timeout(5000);
+
+      const server = await startMockServer(socket => {
+        socket.write('+PONG\r\n');
+      });
+
+      const controller = new AbortController();
+      const client = RedisClient.create({
+        socket: { host: '127.0.0.1', port: server.port, signal: controller.signal },
+        disableClientInfo: true,
+        RESP: 2
+      });
+      let endCount = 0;
+      client.on('error', () => {});
+      client.on('end', () => endCount++);
+
+      try {
+        await client.connect();
+
+        // Abort queues a socket error while destroy() immediately clears #socket and emits 'end'
+        controller.abort();
+        client.destroy();
+
+        await setTimeout(50);
+        assert.equal(endCount, 1, 'queued socket error after destroySocket() must not emit a duplicate end');
+      } finally {
+        client.destroy();
+        await server.close();
+      }
+    });
   });
 });
