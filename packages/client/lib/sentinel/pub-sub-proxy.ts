@@ -417,12 +417,9 @@ export class PubSubProxy extends EventEmitter {
   destroy() {
     this.#subscriptions = undefined;
     if (this.#state === undefined) return;
-    
-    // `connectPromise` already handles the case of `this.#pubSubState = undefined`
-    if (!this.#state.connectPromise) {
-      this.#state.client.destroy();
-    }
-    
+
+    const { client } = this.#state;
     this.#state = undefined;
+    client.destroy();
   }
 }
