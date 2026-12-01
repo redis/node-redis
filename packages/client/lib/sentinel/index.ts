@@ -1072,8 +1072,9 @@ export class RedisSentinelInternal<
     if (client !== undefined) {
       const dirtyPromise = client.resetIfDirty();
       if (dirtyPromise) {
-        return dirtyPromise
-          .then(() => this.#masterClientQueue.push(clientInfo.id));
+        return dirtyPromise.finally(() => {
+          this.#masterClientQueue.push(clientInfo.id);
+        });
       }
     }
 
