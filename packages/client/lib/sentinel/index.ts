@@ -1072,13 +1072,50 @@ export class RedisSentinelInternal<
     if (client !== undefined) {
       const dirtyPromise = client.resetIfDirty();
       if (dirtyPromise) {
-        return dirtyPromise.finally(() => {
-          this.#masterClientQueue.push(clientInfo.id);
-        });
+        return dirtyPromise.then(
+          () => {
+            this.#masterClientQueue.push(clientInfo.id);
+          },
+          async err => {
+            try {
+              // If RESET failed while the socket is still open (e.g. ACL NOPERM),
+              // recycling this connection would leak dirty state (SELECT / WATCH)
+              // to the next borrower; replace it with a clean connection first.
+              if (this.#isOpen && this.#masterClients[clientInfo.id] === client) {
+                const node = clientSocketToNode(client.options!.socket!);
+                if (client.isOpen) {
+                  client.destroy();
+                }
+                const replacement = this.#createMasterClient(node);
+                this.#masterClients[clientInfo.id] = replacement;
+                await this.#connectOrFail(replacement).catch(() => {});
+              }
+            } finally {
+              this.#masterClientQueue.push(clientInfo.id);
+            }
+            throw err;
+          }
+        );
       }
     }
 
     this.#masterClientQueue.push(clientInfo.id);
+  }
+
+  #createMasterClient(node: RedisNode) {
+    const client = this.#createClient(node, this.#nodeClientOptions);
+    client.on('error', (err: Error) => {
+      if (this.#passthroughClientErrorEvents) {
+        this.emit('error', new Error(`Master Client (${node.host}:${node.port}): ${err.message}`, { cause: err }));
+      }
+      const event: ClientErrorEvent = {
+        type: "MASTER",
+        node: clientSocketToNode(client.options!.socket!),
+        error: err
+      };
+      this.emit('client-error', event);
+    });
+    return client;
   }
 
   async connect() {
@@ -1753,19 +1790,7 @@ export class RedisSentinelInternal<
 
       this.#trace(`transform: creating all master clients and adding connect promises`);
       for (let i = 0; i < this.#masterPoolSize; i++) {
-        const node = analyzed.masterToOpen;
-        const client = this.#createClient(analyzed.masterToOpen, this.#nodeClientOptions);
-        client.on('error', (err: Error) => {
-          if (this.#passthroughClientErrorEvents) {
-            this.emit('error', new Error(`Master Client (${node.host}:${node.port}): ${err.message}`, { cause: err }));
-          }
-          const event: ClientErrorEvent = {
-            type: "MASTER",
-            node: clientSocketToNode(client.options!.socket!),
-            error: err
-          };
-          this.emit('client-error', event);
-        });
+        const client = this.#createMasterClient(analyzed.masterToOpen);
 
         if (masterWatches[i]) {
           client.setDirtyWatch("sentinel config changed in middle of a WATCH Transaction");

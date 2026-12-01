@@ -77,24 +77,36 @@ function createMockServer(onCommand: (socket: net.Socket, args: string[]) => voi
 describe('RedisSentinel releaseClientLease', function () {
   this.timeout(10_000);
 
-  it('returns the master pool slot even when client.resetIfDirty() rejects', async () => {
+  it('replaces the dirty client and returns the master pool slot when client.resetIfDirty() rejects', async () => {
     let resetCalls = 0;
+    let nextConnId = 0;
+    const connIds = new WeakMap<net.Socket, number>();
+    let watchConnId: number | undefined;
+    let getConnId: number | undefined;
+
     const master = createMockServer((socket, args) => {
+      let connId = connIds.get(socket);
+      if (connId === undefined) {
+        connId = ++nextConnId;
+        connIds.set(socket, connId);
+      }
       const cmd = args[0]?.toUpperCase();
       if (cmd === 'ROLE') {
         socket.write('*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n');
         return;
       }
+      if (cmd === 'WATCH') {
+        watchConnId = connId;
+        socket.write('+OK\r\n');
+        return;
+      }
       if (cmd === 'RESET') {
         resetCalls++;
-        if (resetCalls === 1) {
-          socket.write('-ERR NOPERM reset denied\r\n');
-          return;
-        }
-        socket.write('+RESET\r\n');
+        socket.write('-ERR NOPERM reset denied\r\n');
         return;
       }
       if (cmd === 'GET' && args[1] === 'k') {
+        getConnId = connId;
         socket.write('$2\r\nok\r\n');
         return;
       }
@@ -173,6 +185,12 @@ describe('RedisSentinel releaseClientLease', function () {
         )
       ]);
       assert.equal(value, 'ok');
+      assert.ok(watchConnId !== undefined && getConnId !== undefined);
+      assert.notEqual(
+        getConnId,
+        watchConnId,
+        'subsequent command must run on a fresh replacement connection, not the failed-reset connection'
+      );
     } finally {
       sentinel.destroy();
       await sentinelServer.close();
