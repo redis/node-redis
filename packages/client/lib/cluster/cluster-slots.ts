@@ -280,6 +280,7 @@ export default class RedisClusterSlots<
   replicas = new Array<ShardNode<M, F, S, RESP, TYPE_MAPPING>>();
   readonly nodeByAddress = new Map<string, MasterNode<M, F, S, RESP, TYPE_MAPPING> | ShardNode<M, F, S, RESP, TYPE_MAPPING>>();
   pubSubNode?: PubSubNode<M, F, S, RESP, TYPE_MAPPING>;
+  #pubSubDrainEpoch = 0;
   clientSideCache?: PooledClientSideCacheProvider;
   /**
    * One fieldset registry for the whole cluster: HIMPORT PREPARE fans out to all masters
@@ -438,12 +439,15 @@ export default class RedisClusterSlots<
 
         if (addressLeft || reconnectingWithAlternative) {
           const pending = this.pubSubNode.toResubscribe,
+            drained = typeof this.pubSubNode.client._getQueue === 'function' ?
+              this.pubSubNode.client._getQueue().removeAllPubSubListeners() :
+              undefined,
             channelsListeners = mergePubSubTypeListeners(
-              this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS),
+              drained ? drained[PUBSUB_TYPE.CHANNELS] : this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS),
               pending?.[PUBSUB_TYPE.CHANNELS]
             ),
             patternsListeners = mergePubSubTypeListeners(
-              this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.PATTERNS),
+              drained ? drained[PUBSUB_TYPE.PATTERNS] : this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.PATTERNS),
               pending?.[PUBSUB_TYPE.PATTERNS]
             );
 
@@ -1219,6 +1223,7 @@ export default class RedisClusterSlots<
    * recovering old cluster re-delivering to the same listeners.
    */
   removeAllPubSubListeners(): PubSubListeners {
+    this.#pubSubDrainEpoch++;
     const merged: PubSubListeners = {
       [PUBSUB_TYPE.CHANNELS]: new Map(),
       [PUBSUB_TYPE.PATTERNS]: new Map(),
@@ -1629,16 +1634,22 @@ export default class RedisClusterSlots<
         this.pubSubNode.client;
     }
 
+    const drainEpoch = this.#pubSubDrainEpoch;
     let excludedAddresses: Set<string> | undefined;
     while (true) {
       this.#assertReady();
 
       const pubSubNode = this.pubSubNode;
       if (!pubSubNode) {
+        const attempt = this.#initiatePubSubClient(undefined, excludedAddresses);
+        const attemptedAddress = this.pubSubNode?.address;
         try {
-          return await this.#initiatePubSubClient(undefined, excludedAddresses);
+          return await attempt;
         } catch (err) {
-          if (err instanceof ClientClosedError && this.#isOpen) {
+          if (err instanceof ClientClosedError && this.#isOpen && this.#pubSubDrainEpoch === drainEpoch) {
+            if (attemptedAddress) {
+              (excludedAddresses ??= new Set()).add(attemptedAddress);
+            }
             continue;
           }
           throw err;
@@ -1655,7 +1666,14 @@ export default class RedisClusterSlots<
         // A topology refresh replaced or cleared the pinned pub/sub node while
         // this internal recovery call was waiting; follow the new pin instead
         // of surfacing ClientClosedError and dropping the caller's listeners.
-        if (err instanceof ClientClosedError && this.#isOpen && this.pubSubNode !== pubSubNode) {
+        // If removeAllPubSubListeners() intentionally drained this cluster (e.g.
+        // multi-db handoff), stop waiting so we do not recreate a pin here.
+        if (
+          err instanceof ClientClosedError &&
+          this.#isOpen &&
+          this.#pubSubDrainEpoch === drainEpoch &&
+          this.pubSubNode !== pubSubNode
+        ) {
           (excludedAddresses ??= new Set()).add(pubSubNode.address);
           continue;
         }

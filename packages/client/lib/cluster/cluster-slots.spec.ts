@@ -1066,5 +1066,58 @@ describe('RedisClusterSlots', () => {
         await live.close();
       }
     });
+
+    it('cancels unbounded getPubSubClient(false) when removeAllPubSubListeners() drains the cluster', async function () {
+      this.timeout(8000);
+
+      const subscribedChannels: string[] = [];
+      const deadPort = await reserveClosedPort();
+      let livePort = 0;
+
+      const live = createMockRedisServer(
+        () => buildSlotsReply([
+          { from: 0, to: 8191, port: deadPort, id: 'dead1' },
+          { from: 8192, to: 16383, port: livePort, id: 'live1' }
+        ]),
+        subscribedChannels
+      );
+      livePort = await live.listen();
+
+      const origRandom = Math.random;
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: livePort } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          RESP: 2 as const
+        }, () => true, 'test-drain-cancel');
+
+        await slots.connect();
+
+        Math.random = () => 0;
+        const internalWaiter = slots.getPubSubClient(false);
+        Math.random = origRandom;
+
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${deadPort}`);
+
+        // Explicit listener handoff (e.g. multi-db switch) drains pub/sub while keeping the cluster open
+        slots.removeAllPubSubListeners();
+
+        await assert.rejects(internalWaiter, ClientClosedError);
+        assert.equal(
+          slots.pubSubNode,
+          undefined,
+          'drained cluster must not recreate a pubSubNode pin for a cancelled recovery waiter'
+        );
+      } finally {
+        Math.random = origRandom;
+        slots?.destroy();
+        await live.close();
+      }
+    });
   });
 });
