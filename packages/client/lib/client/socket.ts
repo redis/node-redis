@@ -403,7 +403,7 @@ export default class RedisSocket extends EventEmitter {
     socket
       .once('error', err => this.#onSocketError(err))
       .once('close', hadError => {
-        if (hadError || !this.#isOpen || this.#socket !== socket) return;
+        if (hadError || this.#socket !== socket) return;
         this.#onSocketError(new SocketClosedUnexpectedlyError());
       })
       .on('drain', () => this.emit('drain'))
@@ -424,15 +424,13 @@ export default class RedisSocket extends EventEmitter {
       publish(CHANNELS.CONNECTION_CLOSED, () => ({ clientId: this.#clientId, reason: 'error', wasConnected: true }));
     }
 
-    if (!wasReady) {
-      if (!this.#isOpen) {
-        this.#emitError(err);
-      }
+    if (!this.#isOpen) {
+      this.#emitError(err);
+      this.emit('end');
       return;
     }
 
-    if (!this.#isOpen) {
-      this.#emitError(err);
+    if (!wasReady) {
       return;
     }
 
