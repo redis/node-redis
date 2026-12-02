@@ -1782,7 +1782,7 @@ export default class RedisClusterSlots<
     const client = await this.getPubSubClient();
     await unsubscribe(client);
 
-    if (!client.isPubSubActive) {
+    if (!client.isPubSubActive && this.pubSubNode?.client === client) {
       this.#reconnectionTracker.removeClient(client._clientId);
       client.destroy();
       this.pubSubNode = undefined;
