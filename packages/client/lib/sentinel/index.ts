@@ -894,6 +894,7 @@ export class RedisSentinelInternal<
 
   #masterClients: Array<RedisClientType<RedisModules, RedisFunctions, RedisScripts, RespVersions, TypeMapping>> = [];
   #masterNode?: RedisNode;
+  readonly #failedReplacementSlots = new Set<number>();
   #masterClientQueue: WaitQueue<number>;
   readonly #masterPoolSize: number;
 
@@ -1085,7 +1086,13 @@ export class RedisSentinelInternal<
               if (this.#isOpen) {
                 const current = this.#masterClients[clientInfo.id];
                 if (current === client) {
-                  await this.#replaceMasterSlot(clientInfo.id, client).catch(() => {});
+                  try {
+                    await this.#replaceMasterSlot(clientInfo.id, client);
+                  } catch {
+                    if (this.#masterClients[clientInfo.id] !== undefined && !this.#masterClients[clientInfo.id].isOpen) {
+                      this.#failedReplacementSlots.add(clientInfo.id);
+                    }
+                  }
                 } else if (current !== undefined) {
                   // A failover replaced this slot while RESET was pending and
                   // transform() may have copied dirty WATCH state onto the
@@ -1140,6 +1147,7 @@ export class RedisSentinelInternal<
     this.#masterClients[slotId] = replacement;
     try {
       await this.#connectOrFail(replacement);
+      this.#failedReplacementSlots.delete(slotId);
     } catch (err) {
       if (this.#masterClients[slotId] === replacement && replacement.isOpen) {
         replacement.destroy();
@@ -1234,17 +1242,22 @@ export class RedisSentinelInternal<
       const client = this.#getClient(clientInfo);
 
       if (!client.isReady) {
-        if (clientInfo !== undefined && !client.isOpen && this.#masterNode !== undefined) {
-          try {
-            await this.#replaceMasterSlot(clientInfo.id, client);
-            continue;
-          } catch (err) {
-            if (++iter > this.#maxCommandRediscovers) {
-              throw err;
+        await this.#reset();
+        if (
+          clientInfo !== undefined &&
+          this.#failedReplacementSlots.has(clientInfo.id)
+        ) {
+          const current = this.#masterClients[clientInfo.id];
+          if (current !== undefined && !current.isOpen) {
+            try {
+              await this.#replaceMasterSlot(clientInfo.id, current);
+            } catch (err) {
+              if (++iter > this.#maxCommandRediscovers) {
+                throw err;
+              }
             }
           }
         }
-        await this.#reset();
         continue;
       }
       const sockOpts = client.options?.socket as TcpNetConnectOpts | undefined;
@@ -1466,6 +1479,7 @@ export class RedisSentinelInternal<
 
     this.#masterClients = [];
     this.#masterNode = undefined;
+    this.#failedReplacementSlots.clear();
 
     for (const client of this.#replicaClients) {
       if (client.isOpen) {
@@ -1558,6 +1572,7 @@ export class RedisSentinelInternal<
     }
     this.#masterClients = [];
     this.#masterNode = undefined;
+    this.#failedReplacementSlots.clear();
 
     for (const client of this.#replicaClients) {
       if (client.isOpen) {
@@ -1830,6 +1845,7 @@ export class RedisSentinelInternal<
 
       this.#masterClients = [];
       this.#masterNode = analyzed.masterToOpen;
+      this.#failedReplacementSlots.clear();
 
       this.#trace(`transform: creating all master clients and adding connect promises`);
       for (let i = 0; i < this.#masterPoolSize; i++) {
