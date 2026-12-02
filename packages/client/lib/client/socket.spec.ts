@@ -814,7 +814,7 @@ describe('Socket', () => {
         socket.on('close', () => serverSockets.delete(socket));
         socket.on('data', chunk => {
           const text = chunk.toString('utf8');
-          if (/PING/i.test(text)) {
+          if (/PING|QUIT/i.test(text)) {
             onCommand(socket, text);
             return;
           }
@@ -987,6 +987,81 @@ describe('Socket', () => {
 
         await setTimeout(50);
         assert.equal(endCount, 1, 'queued socket error after destroySocket() must not emit a duplicate end');
+      } finally {
+        client.destroy();
+        await server.close();
+      }
+    });
+
+    it('rejects quit() when the server closes the connection before replying', async function () {
+      this.timeout(5000);
+
+      const server = await startMockServer((socket, text) => {
+        if (/QUIT/i.test(text)) {
+          socket.end();
+        }
+      });
+
+      const client = RedisClient.create({
+        socket: { host: '127.0.0.1', port: server.port },
+        disableClientInfo: true,
+        RESP: 2
+      });
+      const errors: Error[] = [];
+      let endCount = 0;
+      client.on('error', err => errors.push(err));
+      client.on('end', () => endCount++);
+
+      try {
+        await client.connect();
+
+        await assert.rejects(client.quit(), SocketClosedUnexpectedlyError);
+        await setTimeout(30);
+
+        assert.equal(endCount, 1, 'end event must fire exactly once');
+        assert.ok(errors.some(e => e instanceof SocketClosedUnexpectedlyError));
+      } finally {
+        client.destroy();
+        await server.close();
+      }
+    });
+
+    it('settles draining close() and rejects in-flight command when a reply cannot be decoded', async function () {
+      this.timeout(5000);
+
+      let pingSocket: net.Socket | undefined;
+      const server = await startMockServer(socket => {
+        pingSocket = socket;
+      });
+
+      const client = RedisClient.create({
+        socket: { host: '127.0.0.1', port: server.port },
+        disableClientInfo: true,
+        RESP: 2
+      });
+      const errors: Error[] = [];
+      let endCount = 0;
+      client.on('error', err => errors.push(err));
+      client.on('end', () => endCount++);
+
+      try {
+        await client.connect();
+
+        const pendingPing = client.ping();
+        while (!pingSocket) {
+          await setTimeout(10);
+        }
+
+        const closePromise = client.close();
+        // Send an undecodable RESP prefix so the decoder fails the connection while draining
+        pingSocket.write('?invalid-resp\r\n');
+
+        await assert.rejects(pendingPing);
+        await closePromise;
+        await setTimeout(30);
+
+        assert.equal(endCount, 1, 'end event must fire exactly once');
+        assert.ok(errors.length >= 1, 'decoder error must be emitted');
       } finally {
         client.destroy();
         await server.close();
