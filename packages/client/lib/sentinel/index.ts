@@ -893,6 +893,7 @@ export class RedisSentinelInternal<
   #sentinelClient?: RedisClientType<RedisModules, RedisFunctions, RedisScripts, RespVersions, TypeMapping>;
 
   #masterClients: Array<RedisClientType<RedisModules, RedisFunctions, RedisScripts, RespVersions, TypeMapping>> = [];
+  #masterNode?: RedisNode;
   #masterClientQueue: WaitQueue<number>;
   readonly #masterPoolSize: number;
 
@@ -1081,14 +1082,24 @@ export class RedisSentinelInternal<
               // If RESET failed while the socket is still open (e.g. ACL NOPERM),
               // recycling this connection would leak dirty state (SELECT / WATCH)
               // to the next borrower; replace it with a clean connection first.
-              if (this.#isOpen && this.#masterClients[clientInfo.id] === client) {
-                const node = clientSocketToNode(client.options!.socket!);
-                if (client.isOpen) {
-                  client.destroy();
+              if (this.#isOpen) {
+                const current = this.#masterClients[clientInfo.id];
+                if (current === client && this.#masterNode !== undefined) {
+                  if (client.isOpen) {
+                    client.destroy();
+                  }
+                  const replacement = this.#createMasterClient(this.#masterNode);
+                  this.#masterClients[clientInfo.id] = replacement;
+                  await this.#connectOrFail(replacement).catch(() => {});
+                } else if (current !== undefined) {
+                  // A failover replaced this slot while RESET was pending and
+                  // transform() may have copied dirty WATCH state onto the
+                  // replacement; clear it before returning the slot to the pool.
+                  const inheritedDirty = current.resetIfDirty();
+                  if (inheritedDirty) {
+                    await inheritedDirty.catch(() => {});
+                  }
                 }
-                const replacement = this.#createMasterClient(node);
-                this.#masterClients[clientInfo.id] = replacement;
-                await this.#connectOrFail(replacement).catch(() => {});
               }
             } finally {
               this.#masterClientQueue.push(clientInfo.id);
@@ -1425,6 +1436,7 @@ export class RedisSentinelInternal<
     }
 
     this.#masterClients = [];
+    this.#masterNode = undefined;
 
     for (const client of this.#replicaClients) {
       if (client.isOpen) {
@@ -1516,6 +1528,7 @@ export class RedisSentinelInternal<
       }
     }
     this.#masterClients = [];
+    this.#masterNode = undefined;
 
     for (const client of this.#replicaClients) {
       if (client.isOpen) {
@@ -1787,6 +1800,7 @@ export class RedisSentinelInternal<
       }
 
       this.#masterClients = [];
+      this.#masterNode = analyzed.masterToOpen;
 
       this.#trace(`transform: creating all master clients and adding connect promises`);
       for (let i = 0; i < this.#masterPoolSize; i++) {
