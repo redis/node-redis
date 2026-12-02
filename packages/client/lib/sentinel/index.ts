@@ -1084,21 +1084,8 @@ export class RedisSentinelInternal<
               // to the next borrower; replace it with a clean connection first.
               if (this.#isOpen) {
                 const current = this.#masterClients[clientInfo.id];
-                if (current === client && this.#masterNode !== undefined) {
-                  if (client.isOpen) {
-                    client.destroy();
-                  }
-                  const replacement = this.#createMasterClient(this.#masterNode);
-                  this.#masterClients[clientInfo.id] = replacement;
-                  try {
-                    await this.#connectOrFail(replacement);
-                  } catch {
-                    // Ensure a failed replacement does not stay half-open;
-                    // analyze() detects the closed slot and rebuilds on next reset.
-                    if (this.#masterClients[clientInfo.id] === replacement && replacement.isOpen) {
-                      replacement.destroy();
-                    }
-                  }
+                if (current === client) {
+                  await this.#replaceMasterSlot(clientInfo.id, client).catch(() => {});
                 } else if (current !== undefined) {
                   // A failover replaced this slot while RESET was pending and
                   // transform() may have copied dirty WATCH state onto the
@@ -1135,6 +1122,30 @@ export class RedisSentinelInternal<
       this.emit('client-error', event);
     });
     return client;
+  }
+
+  async #replaceMasterSlot(
+    slotId: number,
+    expectedClient: RedisClientType<RedisModules, RedisFunctions, RedisScripts, RespVersions, TypeMapping>
+  ) {
+    if (!this.#isOpen || this.#masterClients[slotId] !== expectedClient || this.#masterNode === undefined) {
+      return;
+    }
+
+    if (expectedClient.isOpen) {
+      expectedClient.destroy();
+    }
+
+    const replacement = this.#createMasterClient(this.#masterNode);
+    this.#masterClients[slotId] = replacement;
+    try {
+      await this.#connectOrFail(replacement);
+    } catch (err) {
+      if (this.#masterClients[slotId] === replacement && replacement.isOpen) {
+        replacement.destroy();
+      }
+      throw err;
+    }
   }
 
   async connect() {
@@ -1223,6 +1234,16 @@ export class RedisSentinelInternal<
       const client = this.#getClient(clientInfo);
 
       if (!client.isReady) {
+        if (clientInfo !== undefined && !client.isOpen && this.#masterNode !== undefined) {
+          try {
+            await this.#replaceMasterSlot(clientInfo.id, client);
+            continue;
+          } catch (err) {
+            if (++iter > this.#maxCommandRediscovers) {
+              throw err;
+            }
+          }
+        }
         await this.#reset();
         continue;
       }
@@ -1675,9 +1696,7 @@ export class RedisSentinelInternal<
     }
 
     const mappedMaster = getMappedNode(master.host, master.port, this.#nodeAddressMap);
-    const hasClosedMaster = this.#masterClients.length !== this.#masterPoolSize ||
-      this.#masterClients.some(m => !m.isOpen);
-    if (!hasClosedMaster && mappedMaster.host === observed.currentMaster?.host && mappedMaster.port === observed.currentMaster?.port) {
+    if (mappedMaster.host === observed.currentMaster?.host && mappedMaster.port === observed.currentMaster?.port) {
       this.#trace(`analyze: master node hasn't changed from ${observed.currentMaster?.host}:${observed.currentMaster?.port}`);
       master = undefined;
     } else {
