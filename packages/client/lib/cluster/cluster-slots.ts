@@ -1322,6 +1322,7 @@ export default class RedisClusterSlots<
   destroy() {
     this.#isOpen = false;
     this.#isReady = false;
+    this.#pubSubDrainEpoch++;
 
     for (const client of this.#clients()) {
       client.destroy();
@@ -1359,6 +1360,7 @@ export default class RedisClusterSlots<
   async #destroy(fn: (client: RedisClientType<M, F, S, RESP>) => Promise<unknown>): Promise<void> {
     this.#isOpen = false;
     this.#isReady = false;
+    this.#pubSubDrainEpoch++;
 
     const promises = [];
     for (const client of this.#clients()) {
