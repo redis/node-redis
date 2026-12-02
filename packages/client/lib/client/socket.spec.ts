@@ -2,10 +2,11 @@ import { strict as assert } from 'node:assert';
 import { spy, stub } from 'sinon';
 import { once } from 'node:events';
 import net from 'node:net';
+import RedisClient from './index';
 import RedisSocket, { RedisSocketOptions } from './socket';
 import testUtils, { GLOBAL } from '../test-utils';
 import { setTimeout } from 'timers/promises';
-import { ClientClosedError, ReconnectStrategyError } from '../errors';
+import { ClientClosedError, ReconnectStrategyError, SocketClosedUnexpectedlyError } from '../errors';
 
 describe('Socket', () => {
   const CLIENT_ID = 'test-client-id';
@@ -803,5 +804,193 @@ describe('Socket', () => {
         }
       }
     );
+  });
+
+  describe('draining close() when socket drops', () => {
+    async function startMockServer(onCommand: (socket: net.Socket, raw: string) => void) {
+      const serverSockets = new Set<net.Socket>();
+      const server = net.createServer(socket => {
+        serverSockets.add(socket);
+        socket.on('close', () => serverSockets.delete(socket));
+        socket.on('data', chunk => {
+          const text = chunk.toString('utf8');
+          if (/PING/i.test(text)) {
+            onCommand(socket, text);
+            return;
+          }
+          socket.write('+OK\r\n');
+        });
+      });
+
+      const port = await new Promise<number>((resolve, reject) => {
+        server.on('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          resolve((server.address() as net.AddressInfo).port);
+        });
+      });
+
+      return {
+        port,
+        close: () => new Promise<void>(resolve => {
+          for (const s of serverSockets) s.destroy();
+          server.close(() => resolve());
+        })
+      };
+    }
+
+    it('settles close() and rejects in-flight command on clean peer FIN while draining', async function () {
+      this.timeout(5000);
+
+      let pingSocket: net.Socket | undefined;
+      const server = await startMockServer(socket => {
+        pingSocket = socket;
+      });
+
+      const client = RedisClient.create({
+        socket: { host: '127.0.0.1', port: server.port },
+        disableClientInfo: true,
+        RESP: 2
+      });
+      const errors: Error[] = [];
+      let endCount = 0;
+      client.on('error', err => errors.push(err));
+      client.on('end', () => endCount++);
+
+      try {
+        await client.connect();
+
+        const pendingPing = client.ping();
+        // Wait until the server actually receives the PING before closing
+        while (!pingSocket) {
+          await setTimeout(10);
+        }
+
+        const closePromise = client.close();
+        // Peer sends FIN cleanly while close() is draining
+        pingSocket.end();
+
+        await assert.rejects(pendingPing, SocketClosedUnexpectedlyError);
+        await closePromise;
+
+        assert.equal(endCount, 1, 'end event must fire exactly once');
+        assert.ok(errors.some(e => e instanceof SocketClosedUnexpectedlyError));
+      } finally {
+        client.destroy();
+        await server.close();
+      }
+    });
+
+    it('settles close() and rejects in-flight command on peer RST while draining', async function () {
+      this.timeout(5000);
+
+      let pingSocket: net.Socket | undefined;
+      const server = await startMockServer(socket => {
+        pingSocket = socket;
+      });
+
+      const client = RedisClient.create({
+        socket: { host: '127.0.0.1', port: server.port },
+        disableClientInfo: true,
+        RESP: 2
+      });
+      const errors: Error[] = [];
+      let endCount = 0;
+      client.on('error', err => errors.push(err));
+      client.on('end', () => endCount++);
+
+      try {
+        await client.connect();
+
+        const pendingPing = client.ping();
+        while (!pingSocket) {
+          await setTimeout(10);
+        }
+
+        const closePromise = client.close();
+        // Peer sends TCP RST while close() is draining
+        pingSocket.resetAndDestroy();
+
+        await assert.rejects(pendingPing);
+        await closePromise;
+
+        assert.equal(endCount, 1, 'end event must fire exactly once');
+        assert.ok(errors.length >= 1, 'socket error must be emitted');
+      } finally {
+        client.destroy();
+        await server.close();
+      }
+    });
+
+    it('emits end exactly once when close() drains normally', async function () {
+      this.timeout(5000);
+
+      let pingSocket: net.Socket | undefined;
+      const server = await startMockServer(socket => {
+        pingSocket = socket;
+      });
+
+      const client = RedisClient.create({
+        socket: { host: '127.0.0.1', port: server.port },
+        disableClientInfo: true,
+        RESP: 2
+      });
+      let endCount = 0;
+      client.on('error', () => {});
+      client.on('end', () => endCount++);
+
+      try {
+        await client.connect();
+
+        const pendingPing = client.ping();
+        while (!pingSocket) {
+          await setTimeout(10);
+        }
+
+        const closePromise = client.close();
+        pingSocket.write('+PONG\r\n');
+
+        assert.equal(await pendingPing, 'PONG');
+        await closePromise;
+        // Let any asynchronous close event flush to verify no duplicate 'end'
+        await setTimeout(30);
+
+        assert.equal(endCount, 1, 'end event must fire exactly once on normal drain');
+      } finally {
+        client.destroy();
+        await server.close();
+      }
+    });
+
+    it('emits end only once when socket.signal aborts and destroy() is called in the same turn', async function () {
+      this.timeout(5000);
+
+      const server = await startMockServer(socket => {
+        socket.write('+PONG\r\n');
+      });
+
+      const controller = new AbortController();
+      const client = RedisClient.create({
+        socket: { host: '127.0.0.1', port: server.port, signal: controller.signal },
+        disableClientInfo: true,
+        RESP: 2
+      });
+      let endCount = 0;
+      client.on('error', () => {});
+      client.on('end', () => endCount++);
+
+      try {
+        await client.connect();
+
+        // Abort queues a socket error while destroy() immediately clears #socket and emits 'end'
+        controller.abort();
+        client.destroy();
+
+        await setTimeout(50);
+        assert.equal(endCount, 1, 'queued socket error after destroySocket() must not emit a duplicate end');
+      } finally {
+        client.destroy();
+        await server.close();
+      }
+    });
   });
 });
