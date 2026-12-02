@@ -1090,7 +1090,15 @@ export class RedisSentinelInternal<
                   }
                   const replacement = this.#createMasterClient(this.#masterNode);
                   this.#masterClients[clientInfo.id] = replacement;
-                  await this.#connectOrFail(replacement).catch(() => {});
+                  try {
+                    await this.#connectOrFail(replacement);
+                  } catch {
+                    // Ensure a failed replacement does not stay half-open;
+                    // analyze() detects the closed slot and rebuilds on next reset.
+                    if (this.#masterClients[clientInfo.id] === replacement && replacement.isOpen) {
+                      replacement.destroy();
+                    }
+                  }
                 } else if (current !== undefined) {
                   // A failover replaced this slot while RESET was pending and
                   // transform() may have copied dirty WATCH state onto the
@@ -1667,7 +1675,9 @@ export class RedisSentinelInternal<
     }
 
     const mappedMaster = getMappedNode(master.host, master.port, this.#nodeAddressMap);
-    if (mappedMaster.host === observed.currentMaster?.host && mappedMaster.port === observed.currentMaster?.port) {
+    const hasClosedMaster = this.#masterClients.length !== this.#masterPoolSize ||
+      this.#masterClients.some(m => !m.isOpen);
+    if (!hasClosedMaster && mappedMaster.host === observed.currentMaster?.host && mappedMaster.port === observed.currentMaster?.port) {
       this.#trace(`analyze: master node hasn't changed from ${observed.currentMaster?.host}:${observed.currentMaster?.port}`);
       master = undefined;
     } else {
