@@ -439,15 +439,13 @@ export default class RedisClusterSlots<
 
         if (addressLeft || reconnectingWithAlternative) {
           const pending = this.pubSubNode.toResubscribe,
-            drained = typeof this.pubSubNode.client._getQueue === 'function' ?
-              this.pubSubNode.client._getQueue().removeAllPubSubListeners() :
-              undefined,
+            drained = this.pubSubNode.client._getQueue().removeAllPubSubListeners(),
             channelsListeners = mergePubSubTypeListeners(
-              drained ? drained[PUBSUB_TYPE.CHANNELS] : this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS),
+              drained[PUBSUB_TYPE.CHANNELS],
               pending?.[PUBSUB_TYPE.CHANNELS]
             ),
             patternsListeners = mergePubSubTypeListeners(
-              drained ? drained[PUBSUB_TYPE.PATTERNS] : this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.PATTERNS),
+              drained[PUBSUB_TYPE.PATTERNS],
               pending?.[PUBSUB_TYPE.PATTERNS]
             );
 
