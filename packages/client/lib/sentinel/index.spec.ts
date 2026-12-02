@@ -11,10 +11,27 @@ import { RedisArgument, RedisModules, RedisFunctions, RedisScripts, RespVersions
 import { promisify } from 'node:util';
 import { exec } from 'node:child_process';
 import { BasicPooledClientSideCache } from '../client/cache'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import { spy } from 'sinon';
 const execAsync = promisify(exec);
 
 describe('RedisSentinel', () => {
+  it('scanIterator watches for a master change without a listener on the emitter callers use', async () => {
+    // a caller's removeAllListeners() must not hide a master change from the iteration
+    const sentinel = RedisSentinel.create({
+      name: 'mymaster',
+      sentinelRootNodes: [{ host: '127.0.0.1', port: 1 }]
+    });
+    const iterator = sentinel.scanIterator();
+    const firstPage = iterator.next();
+
+    assert.equal(sentinel.listenerCount('topology-change'), 0);
+    assert.deepEqual(sentinel.eventNames(), []);
+
+    await assert.rejects(firstPage);
+    assert.deepEqual(sentinel.eventNames(), []);
+  });
+
   describe('default commandOptions', () => {
     it('applies the 5s default timeout when no commandOptions are passed', () => {
       const sentinel = RedisSentinel.create({
@@ -1639,10 +1656,13 @@ describe('legacy tests', () => {
       });
       await sentinel.connect();
 
-      const backgroundError = once(sentinel, 'error');
+      // Stopping the sentinels emits more than one error. Keep the listener
+      // until teardown, so a later error does not go unhandled.
+      const client = sentinel;
+      const backgroundError = new Promise<unknown>(resolve => client.on('error', resolve));
       await Promise.all(frame.getAllSentinelsPort().map(port => frame.stopSentinel(port.toString())));
 
-      const [err] = await Promise.race([
+      const err = await Promise.race([
         backgroundError,
         setTimeout(5000).then(() => {
           throw new Error('background rediscovery did not surface an error');
@@ -1803,6 +1823,20 @@ describe('legacy tests', () => {
   });
 
   describe('scanIterator tests', () => {
+    // scanIterator listens for MASTER_CHANGE on the internal emitter, where real
+    // topology events start. Capture that emitter as the first page subscribes.
+    async function startIterator<T>(iter: AsyncIterator<T>) {
+      const on = spy(RedisSentinelInternal.prototype, 'on');
+      try {
+        const firstPage = await iter.next();
+        const call = on.getCalls().find(call => call.args[0] === 'topology-change');
+        assert.ok(call, 'scanIterator must listen for topology-change on the internal emitter');
+        return { firstPage, internal: call.thisValue as EventEmitter };
+      } finally {
+        on.restore();
+      }
+    }
+
     testUtils.testWithClientSentinel('should iterate through all keys in normal operation', async sentinel => {
       // Set up test data
       const testKeys = new Set<string>();
@@ -1880,10 +1914,10 @@ describe('legacy tests', () => {
       const iter = sentinel.scanIterator({ MATCH: 'master-change-mid:*', COUNT: 10 });
       // First page: cursor must come back non-zero so the iterator still has
       // work to do after the synthetic event fires.
-      const firstPage = await iter.next();
+      const { firstPage, internal } = await startIterator(iter);
       assert.equal(firstPage.done, false, 'first page must not terminate iteration');
 
-      sentinel.emit('topology-change', {
+      internal.emit('topology-change', {
         type: 'MASTER_CHANGE',
         node: { host: 'synthetic', port: 0 }
       });
@@ -1899,6 +1933,7 @@ describe('legacy tests', () => {
       await sentinel.mSet(entries);
 
       let executeCalls = 0;
+      let internal: EventEmitter | undefined;
       const sentinelAny = sentinel as unknown as {
         _execute: (
           isReadonly: boolean | undefined,
@@ -1915,7 +1950,7 @@ describe('legacy tests', () => {
         // in-lambda re-check, scan would proceed against the (now potentially
         // stale) lease and the failure would be silent.
         if (executeCalls === 2) {
-          sentinel.emit('topology-change', {
+          internal!.emit('topology-change', {
             type: 'MASTER_CHANGE',
             node: { host: 'synthetic', port: 0 }
           });
@@ -1925,8 +1960,9 @@ describe('legacy tests', () => {
 
       try {
         const iter = sentinel.scanIterator({ MATCH: 'master-change-race:*', COUNT: 10 });
-        const firstPage = await iter.next();
-        assert.equal(firstPage.done, false, 'first page must not terminate iteration');
+        const started = await startIterator(iter);
+        internal = started.internal;
+        assert.equal(started.firstPage.done, false, 'first page must not terminate iteration');
 
         await assert.rejects(iter.next(), ScanIteratorInterruptedError);
       } finally {
@@ -2011,13 +2047,14 @@ describe('legacy tests', () => {
         'cleanup:2', '2'
       ]);
 
-      const before = sentinel.listenerCount('topology-change');
-      for await (const _ of sentinel.scanIterator({ MATCH: 'cleanup:*' })) {
-        break;
-      }
+      const iter = sentinel.scanIterator({ MATCH: 'cleanup:*' });
+      const { internal } = await startIterator(iter);
+      const during = internal.listenerCount('topology-change');
+      // what `break` in a `for await` loop calls
+      await iter.return!(undefined);
       assert.equal(
-        sentinel.listenerCount('topology-change'),
-        before,
+        internal.listenerCount('topology-change'),
+        during - 1,
         'scanIterator must detach its topology-change listener on early break'
       );
     }, GLOBAL.SENTINEL.OPEN);
