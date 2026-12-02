@@ -57,7 +57,7 @@ results = await client.json.get('noderedis:jsondata', {
 });
 
 // Goldie is 3 years old now.
-console.log(`Goldie is ${JSON.parse(results)[0]} years old now.`);
+console.log(`Goldie is ${results[0]} years old now.`);
 
 // Add a new pet...
 await client.json.arrAppend('noderedis:jsondata', '$.pets', {
