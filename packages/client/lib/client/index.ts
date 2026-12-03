@@ -868,7 +868,7 @@ export default class RedisClient<
 
     if (options.url) {
       const parsedOptions = RedisClient.parseOptions(options);
-      if (parsedOptions?.database) {
+      if (parsedOptions?.database !== undefined) {
         this._self.#selectedDB = parsedOptions.database;
       }
       return parsedOptions;

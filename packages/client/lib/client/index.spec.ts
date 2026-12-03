@@ -262,6 +262,19 @@ describe('Client', () => {
       assert.equal(client?.options?.database, 5);
     });
 
+    it('DB 0 in URL should override a nonzero database option', async () => {
+      // The merged options were always right here; the client recorded the
+      // database option instead, because 0 did not pass a truthiness check.
+      const client = RedisClient.create({
+        url: 'redis://localhost:6379/0',
+        database: 2
+      });
+
+      assert.equal(client?.options?.database, 0);
+      // _clientId embeds the database the client recorded, as host:port/db-hash.
+      assert.match(client._clientId, /^localhost:6379\/0-/);
+    });
+
     describe('should correctly parse IPv6 literals', () => {
       it('redis://[::1]:6379', () => {
         assert.deepEqual(
