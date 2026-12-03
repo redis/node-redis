@@ -1680,12 +1680,18 @@ export default class RedisClusterSlots<
   }
 
   /**
-   * Mirrors `#waitForNodeClient`: a re-pick replaces the pin and rejects the
-   * connect it superseded with `ClientClosedError`, so an unbounded wait
-   * follows the new pin instead of failing. That only matters for the
+   * Mirrors `#waitForNodeClient`: releasing the pin rejects the connect it
+   * superseded with `ClientClosedError`, so an unbounded wait starts again on
+   * whatever the pin is now instead of failing. That only matters for the
    * unbounded case, and it matters a lot there: the listeners of an internal
    * resubscribe live in its call arguments, not in `toResubscribe`, so nothing
    * would retry them.
+   *
+   * Both shapes of release have to be followed. A re-pick leaves a replacement
+   * to wait on. A release that found no listeners to carry leaves no pin at
+   * all — and a waiter holding the only copy of its listeners is exactly the
+   * case that produces that, since listeners still in a call argument are
+   * invisible to the merge in `#discover`. Starting again creates the pin.
    *
    * A bounded wait keeps rejecting. The caller is a user `subscribe()` that
    * still holds its listener and can retry, and recursing would hand it a
@@ -1706,10 +1712,20 @@ export default class RedisClusterSlots<
         !bounded &&
         err instanceof ClientClosedError &&
         this.#isOpen &&
-        this.pubSubNode !== undefined &&
         this.pubSubNode !== pubSubNode
       ) {
-        return this.getPubSubClient(false);
+        if (this.pubSubNode) return this.getPubSubClient(false);
+
+        // Nothing left to wait on, so start the pin again — but not on the
+        // address that just died under this wait. `#discover` has already
+        // dropped that client from the reconnection tracker by now, so the
+        // pick would otherwise be free to land straight back on it.
+        // `#pickPubSubNode` falls back to the full list, so a single-node
+        // cluster still gets its pin.
+        this.#assertReady();
+        const avoid = new Set(this.#reconnectionTracker.reconnectingAddresses);
+        avoid.add(pubSubNode!.address);
+        return this.#waitForPubSubClient(this.#initiatePubSubClient(undefined, avoid), false);
       }
 
       throw err;

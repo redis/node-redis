@@ -1364,6 +1364,31 @@ describe('RedisClusterSlots', () => {
       slots.destroy();
     });
 
+    it('recreates a pin released with nothing to carry, for an unbounded waiter', async function () {
+      this.timeout(15_000);
+
+      const slots = createSlots();
+      // No listeners anywhere this time: an internal resubscribe holds them in
+      // its call arguments while it waits, so `#discover` finds nothing to
+      // carry, releases the pin and leaves none behind. The waiter is the only
+      // copy of those listeners, so it has to start the pin again rather than
+      // reject — otherwise its caller just emits `error` and they are gone.
+      const { following, pinned } = await pinToStalledNode(slots);
+
+      slotsResponse = stalledAndLive();
+      await slots.rediscover(undefined, new Set([address(stalledPort)]));
+
+      assert.notEqual(slots.pubSubNode, pinned, 'the released pin must not survive');
+
+      const client = await following;
+      assert.equal(client, slots.pubSubNode?.client,
+        'the unbounded waiter must start a new pin rather than reject');
+      assert.equal(slots.pubSubNode?.address, address(livePort),
+        'and it must land on the node that is answering');
+
+      slots.destroy();
+    });
+
     it('keeps the pin when the reconnecting node is the only candidate', async function () {
       this.timeout(15_000);
 
