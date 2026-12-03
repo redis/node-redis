@@ -1456,7 +1456,8 @@ describe('Cluster', () => {
           await setTimeout(250);
         }
 
-        await cluster.publish('ch3685', 'after-repick');
+        const liveMaster = masters.find(m => m.port !== blockedPort)!;
+        await (await cluster.nodeClient(liveMaster)).publish('ch3685', 'after-repick');
         for (let i = 0; !received.includes('after-repick'); i++) {
           if (i === 20) {
             assert.fail('subscriber did not receive message after re-pick');
