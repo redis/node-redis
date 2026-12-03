@@ -8,6 +8,7 @@ import RedisClusterSlots, { groupCommandsByDestination, splitInFlightChainTail }
 import type { MasterNode, Shard, ShardNode } from './cluster-slots';
 import type { CommandToWrite } from '../client/commands-queue';
 import { ClientClosedError, SocketClosedUnexpectedlyError, TimeoutError } from '../errors';
+import { PUBSUB_TYPE } from '../client/pub-sub';
 import { SMIGRATED_EVENT, type SMigratedEvent } from '../client/enterprise-maintenance-manager';
 
 describe('RedisClusterSlots', () => {
@@ -1201,6 +1202,198 @@ describe('RedisClusterSlots', () => {
         'a stale connect rejection must not clear the replacement');
 
       slots.destroy();
+    });
+  });
+
+  describe('pub/sub pin re-pick on a reconnecting node', () => {
+    // Two mock nodes: `live` answers commands, `stalled` accepts the socket and
+    // never replies. With a non-empty handshake (`database: 1` sends SELECT)
+    // a client pinned to `stalled` stays connecting instead of failing, which
+    // is the state a node that has gone away actually leaves the pin in.
+    let liveServer: net.Server, stalledServer: net.Server;
+    let livePort: number, stalledPort: number;
+    let stalledSockets: Array<net.Socket> = [];
+    let slotsResponse: string;
+
+    const address = (port: number) => `127.0.0.1:${port}`;
+
+    function shard(from: number, to: number, port: number, id: string) {
+      return `*3\r\n:${from}\r\n:${to}\r\n*3\r\n$9\r\n127.0.0.1\r\n:${port}\r\n$${id.length}\r\n${id}\r\n`;
+    }
+
+    const stalledOnly = () => `*1\r\n${shard(0, 16383, stalledPort, 'stalled')}`;
+    const stalledAndLive = () =>
+      `*2\r\n${shard(0, 8191, stalledPort, 'stalled')}${shard(8192, 16383, livePort, 'live')}`;
+
+    // Answers the few RESP2 commands these tests produce, and acknowledges the
+    // rest so a handshake never blocks on the live node.
+    function respond(socket: net.Socket, raw: string) {
+      const lines = raw.split('\r\n');
+      let i = 0;
+      while (i < lines.length && lines[i].startsWith('*')) {
+        const argc = Number(lines[i].slice(1));
+        i += 1;
+
+        const args: Array<string> = [];
+        for (let a = 0; a < argc; a++) {
+          args.push(lines[i + 1]);
+          i += 2;
+        }
+
+        const name = args[0]?.toUpperCase();
+        if (name === 'CLUSTER') {
+          socket.write(slotsResponse);
+        } else if (name === 'SUBSCRIBE' || name === 'PSUBSCRIBE') {
+          const kind = name.toLowerCase();
+          args.slice(1).forEach((channel, index) => {
+            socket.write(
+              `*3\r\n$${kind.length}\r\n${kind}\r\n$${channel.length}\r\n${channel}\r\n:${index + 1}\r\n`
+            );
+          });
+        } else {
+          socket.write('+OK\r\n');
+        }
+      }
+    }
+
+    function listen(server: net.Server) {
+      return new Promise<number>((resolve, reject) => {
+        server.on('error', reject);
+        server.listen(0, '127.0.0.1', () =>
+          resolve((server.address() as net.AddressInfo).port)
+        );
+      });
+    }
+
+    before(async () => {
+      liveServer = net.createServer(socket => {
+        socket.on('data', data => respond(socket, data.toString()));
+      });
+      stalledServer = net.createServer(socket => {
+        // held open and deliberately unanswered
+        stalledSockets.push(socket);
+        socket.on('error', () => {});
+      });
+
+      [livePort, stalledPort] = await Promise.all([listen(liveServer), listen(stalledServer)]);
+    });
+
+    after(async () => {
+      stalledSockets.forEach(socket => socket.destroy());
+      stalledSockets = [];
+      await Promise.all([
+        new Promise(resolve => liveServer.close(resolve)),
+        new Promise(resolve => stalledServer.close(resolve))
+      ]);
+    });
+
+    function createSlots(topologyRefreshOnReconnectionAttemptStrategy?: false) {
+      return new RedisClusterSlots({
+        rootNodes: [{ socket: { host: '127.0.0.1', port: livePort } }],
+        defaults: {
+          socket: { reconnectStrategy: false },
+          // a command in the handshake, so a pin on the stalled node stays
+          // connecting rather than resolving on the bare TCP connect
+          database: 1,
+          disableClientInfo: true
+        },
+        minimizeConnections: true,
+        topologyRefreshOnReconnectionAttemptStrategy,
+        RESP: 2 as const
+      }, () => true, 'test-cluster');
+    }
+
+    function parkedListeners(channel: string, listener: () => void) {
+      return {
+        [PUBSUB_TYPE.CHANNELS]: new Map([
+          [channel, { unsubscribing: false, buffers: new Set(), strings: new Set([listener]) }]
+        ]),
+        [PUBSUB_TYPE.PATTERNS]: new Map()
+      };
+    }
+
+    /**
+     * Pins pub/sub to the stalled node and tells the reconnection tracker its
+     * address is reconnecting, the way `#createClient` does when the client
+     * emits `reconnecting`.
+     */
+    async function pinToStalledNode(slots: ReturnType<typeof createSlots>) {
+      slotsResponse = stalledOnly();
+      await slots.connect();
+
+      const following = slots.getPubSubClient(false);
+      const pinned = slots.pubSubNode;
+      assert.ok(pinned, 'pin is assigned synchronously');
+      assert.equal(pinned.address, address(stalledPort), 'the stalled node is the only candidate');
+
+      pinned.client.emit('reconnecting');
+
+      return { following, pinned };
+    }
+
+    it('re-picks off the reconnecting node, carries parked listeners, and the unbounded wait follows', async function () {
+      this.timeout(15_000);
+
+      const slots = createSlots();
+      const { following, pinned } = await pinToStalledNode(slots);
+
+      // Listeners an earlier resubscribe parked live on the pin, not on the
+      // client — nothing else would retry them, so a re-pick has to carry them.
+      const listener = () => {};
+      pinned.toResubscribe = parkedListeners('ch', listener) as NonNullable<typeof pinned.toResubscribe>;
+
+      // the stalled node stays in the topology, and a live one joins it
+      slotsResponse = stalledAndLive();
+      // mirrors #scheduleTopologyRefresh, which excludes the reconnecting addresses
+      await slots.rediscover(undefined, new Set([address(stalledPort)]));
+
+      const repinned = slots.pubSubNode;
+      assert.ok(repinned, 'the pin must be re-created, not dropped');
+      assert.notEqual(repinned, pinned, 'the pin must be replaced');
+      assert.equal(repinned.address, address(livePort),
+        'the re-pick must move off the reconnecting node');
+
+      assert.ok(
+        repinned.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS).get('ch')?.strings.has(listener),
+        'the parked listener must survive the re-pick'
+      );
+
+      assert.equal(await following, repinned.client,
+        'an unbounded waiter must follow the new pin instead of failing');
+
+      slots.destroy();
+    });
+
+    it('keeps the pin when the reconnecting node is the only candidate', async function () {
+      this.timeout(15_000);
+
+      const slots = createSlots();
+      const { following, pinned } = await pinToStalledNode(slots);
+
+      // same single-node topology: there is nowhere better to go
+      await slots.rediscover(undefined, new Set([address(stalledPort)]));
+
+      assert.equal(slots.pubSubNode, pinned,
+        'with no other candidate the pin must stay where it is');
+
+      slots.destroy();
+      await assert.rejects(following);
+    });
+
+    it('does not re-pick while topologyRefreshOnReconnectionAttemptStrategy is false', async function () {
+      this.timeout(15_000);
+
+      const slots = createSlots(false);
+      const { following, pinned } = await pinToStalledNode(slots);
+
+      slotsResponse = stalledAndLive();
+      await slots.rediscover(undefined, new Set([address(stalledPort)]));
+
+      assert.equal(slots.pubSubNode, pinned,
+        'the tracker records nothing with the strategy off, so the pin must stay');
+
+      slots.destroy();
+      await assert.rejects(following);
     });
   });
 });

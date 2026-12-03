@@ -1424,6 +1424,74 @@ describe('Cluster', () => {
       testTimeout: 30000
     });
 
+    // #3685: a pub/sub node that becomes unreachable without leaving the
+    // topology used to keep the pin forever, because the pin was released only
+    // when its address disappeared from CLUSTER SLOTS. The reconnection tracker
+    // now drives a re-pick during the topology refresh, so the listeners move
+    // to a node that can actually serve them.
+    testUtils.testWithCluster('re-pins pub/sub off an unreachable node still in the topology (#3685)', async cluster => {
+      await cluster.connect();
+
+      const masters = [...new Set(cluster.slots.map(shard => shard.master))];
+      assert.ok(masters.length >= 2, 'needs two masters');
+
+      const dup = cluster.duplicate({
+        topologyRefreshOnReconnectionAttemptStrategy: 100,
+        rootNodes: masters.map(({ host, port }) => ({ socket: { host, port } }))
+      });
+
+      let connectStub: ReturnType<typeof stub> | undefined;
+      try {
+        await dup.connect();
+
+        const listener = spy();
+        await dup.subscribe('channel', listener);
+
+        assert.ok(dup.pubSubNode, 'subscribing pins pub/sub to a node');
+        const pinnedAddress = dup.pubSubNode.address,
+          pinnedMaster = masters.find(({ address }) => address === pinnedAddress);
+        assert.ok(pinnedMaster, 'the pin must sit on one of the masters');
+
+        // taken before the stub, so this connection stays usable
+        const pinnedClient = await cluster.nodeClient(pinnedMaster);
+
+        // Block new connections to the pinned node before dropping the live
+        // one, so its pub/sub client cannot just reconnect in place. The node
+        // itself stays in the real cluster's CLUSTER SLOTS throughout, which is
+        // the case the old release condition never covered.
+        const createConnection = net.createConnection;
+        connectStub = stub(net, 'createConnection').callsFake(((options: net.NetConnectOpts) => {
+          if ((options as net.TcpNetConnectOpts).port !== pinnedMaster.port) {
+            return createConnection(options);
+          }
+          return new net.Socket(options);
+        }) as typeof net.createConnection);
+
+        await pinnedClient.clientKill({ filter: 'TYPE', type: 'pubsub' });
+
+        // Each blocked reconnect attempt counts for the refresh strategy, which
+        // re-picks the pin and resubscribes the carried listener. Publish until
+        // that listener hears something on its new node.
+        for (let i = 0; !listener.called; i++) {
+          if (i === 60) assert.fail('the re-picked pin never received a message');
+          await setTimeout(250);
+          await cluster.publish('channel', 'message');
+        }
+
+        assert.notEqual(dup.pubSubNode?.address, pinnedAddress,
+          'the pin must have moved off the unreachable node');
+      } finally {
+        connectStub?.restore();
+        dup.destroy();
+      }
+    }, {
+      serverArguments: [],
+      numberOfMasters: 2,
+      minimumDockerVersion: [7],
+      // the re-pick waits on the refresh strategy and then on a resubscribe
+      testTimeout: 60000
+    });
+
     testUtils.testWithCluster('retries a node connect cut short by a failover demoting the node', async cluster => {
       await cluster.connect();
 

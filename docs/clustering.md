@@ -37,7 +37,7 @@ await cluster.close();
 | keyPrefix              |         | Prefix prepended to every key sent to Redis (ioredis-compatible). See [Key Prefixing](./client-configuration.md#key-prefixing).                                                                                                                     |
 | commandOptions         |         | Default [Command Options](./command-options.md) (e.g. `timeout`, `typeMapping`) for commands executed on the cluster                                                                                                                                |
 | clientSideCache        |         | Client Side Caching configuration for the cluster (RESP3 only; shared across cluster nodes). See [V5 docs](./v5.md#client-side-caching)                                                                                                              |
-| topologyRefreshOnReconnectionAttemptStrategy | `5000` | Delay in ms after a node reconnection attempt (a node that never connected counts too) before background cluster topology refreshes are triggered. Set to `false` or `0` to disable, or provide a dynamic strategy function                                                              |
+| topologyRefreshOnReconnectionAttemptStrategy | `5000` | Delay in ms after a node reconnection attempt (a node that never connected counts too) before background cluster topology refreshes are triggered. Set to `false` or `0` to disable, or provide a dynamic strategy function. Disabling it also stops a pub/sub pin from moving off an unreachable node (see [Pub/Sub](#pubsub))                                                              |
 | modules                |         | Included [Redis Modules](../README.md#packages)                                                                                                                                                                                                                                                                     |
 | scripts                |         | Script definitions (see [Lua Scripts](./programmability.md#lua-scripts))                                                                                                                                                                                                                                                    |
 | functions              |         | Function definitions (see [Functions](./programmability.md#functions))                                                                                                                                                                                                                                                      |
@@ -182,6 +182,14 @@ Admin commands such as `MEMORY STATS`, `FLUSHALL`, etc. are not attached to the 
 ### "Forwarded Commands"
 
 Certain commands (e.g. `PUBLISH`) are forwarded to other cluster nodes by the Redis server. The client sends these commands to a random node in order to spread the load across the cluster.
+
+### Pub/Sub
+
+Non-sharded subscriptions (`SUBSCRIBE`, `PSUBSCRIBE`) share a single connection, pinned to one node — any node will do, because the server forwards published messages across the cluster. Sharded subscriptions (`SSUBSCRIBE`) are routed by the channel's slot instead, and follow that slot's master.
+
+The pin moves when its node stops being usable: when the address leaves the topology, and when the node is unreachable and a topology refresh finds another node that is not itself reconnecting. The listeners are resubscribed on the new node. Two cases deliberately leave the pin alone, because there is nowhere better to put it: a single-node cluster, and a whole-cluster outage — there the socket's reconnect backoff sets the pace and the subscriptions come back with the node.
+
+Moving the pin off an unreachable node depends on reconnection attempts being tracked, so setting `topologyRefreshOnReconnectionAttemptStrategy` to `false` or `0` disables that too. The pin then stays where it is and recovers only when its own node does.
 
 ### Transactions with `WATCH`
 

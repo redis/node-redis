@@ -440,7 +440,12 @@ export default class RedisClusterSlots<
         }
       }
 
-      if (this.pubSubNode && !addressesInUse.has(this.pubSubNode.address)) {
+      // Captured before the release below takes the pub/sub client out of the
+      // tracker: it registers under its own client id, so that removal can
+      // drop its address from the very set the re-pick has to avoid.
+      const reconnectingAddresses = this.#reconnectionTracker.reconnectingAddresses;
+
+      if (this.pubSubNode && this.#shouldRepinPubSub(this.pubSubNode, addressesInUse, reconnectingAddresses)) {
         const pending = this.pubSubNode.toResubscribe,
           channelsListeners = mergePubSubTypeListeners(
             this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS),
@@ -459,7 +464,7 @@ export default class RedisClusterSlots<
           const resubscribe = this.#initiatePubSubClient({
             [PUBSUB_TYPE.CHANNELS]: channelsListeners,
             [PUBSUB_TYPE.PATTERNS]: patternsListeners
-          });
+          }, reconnectingAddresses);
 
           // Report on the re-init itself, so a failure is heard whenever it
           // lands — including after the bounded wait below has given up. A
@@ -1667,21 +1672,110 @@ export default class RedisClusterSlots<
   getPubSubClient(bounded = true): Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>> {
     this.#assertReady();
 
-    const wait = (connectPromise: Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>>) =>
-      bounded ? this.#raceConnectTimeout(connectPromise) : connectPromise;
-
-    if (!this.pubSubNode) return wait(this.#initiatePubSubClient());
+    if (!this.pubSubNode) return this.#waitForPubSubClient(this.#initiatePubSubClient(), bounded);
 
     return this.pubSubNode.connectPromise ?
-      wait(this.pubSubNode.connectPromise) :
+      this.#waitForPubSubClient(this.pubSubNode.connectPromise, bounded) :
       Promise.resolve(this.pubSubNode.client);
   }
 
-  async #initiatePubSubClient(toResubscribe?: PubSubToResubscribe) {
-    const index = Math.floor(Math.random() * (this.masters.length + this.replicas.length)),
-      node = index < this.masters.length ?
-        this.masters[index] :
-        this.replicas[index - this.masters.length],
+  /**
+   * Mirrors `#waitForNodeClient`: a re-pick replaces the pin and rejects the
+   * connect it superseded with `ClientClosedError`, so an unbounded wait
+   * follows the new pin instead of failing. That only matters for the
+   * unbounded case, and it matters a lot there: the listeners of an internal
+   * resubscribe live in its call arguments, not in `toResubscribe`, so nothing
+   * would retry them.
+   *
+   * A bounded wait keeps rejecting. The caller is a user `subscribe()` that
+   * still holds its listener and can retry, and recursing would hand it a
+   * second full command timeout on top of the one it already spent.
+   */
+  async #waitForPubSubClient(
+    connectPromise: Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>>,
+    bounded: boolean
+  ): Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>> {
+    // the pin this wait belongs to, read before the first await —
+    // `#initiatePubSubClient` assigns it synchronously
+    const pubSubNode = this.pubSubNode;
+
+    try {
+      return await (bounded ? this.#raceConnectTimeout(connectPromise) : connectPromise);
+    } catch (err) {
+      if (
+        !bounded &&
+        err instanceof ClientClosedError &&
+        this.#isOpen &&
+        this.pubSubNode !== undefined &&
+        this.pubSubNode !== pubSubNode
+      ) {
+        return this.getPubSubClient(false);
+      }
+
+      throw err;
+    }
+  }
+
+  /**
+   * Whether `#discover` should drop the pub/sub pin and re-pick.
+   *
+   * An address that left the topology always goes. An address that is still
+   * there but whose client is not ready goes only when the reconnection
+   * tracker already knows it is reconnecting *and* some other node is not:
+   * moving the pin is worth it only if there is somewhere better to move it.
+   * Without that last condition a re-pick would churn the only node in a
+   * single-node cluster, and bounce between two nodes that are both dead.
+   *
+   * The tracker records nothing while
+   * `topologyRefreshOnReconnectionAttemptStrategy` is `false`, so that setting
+   * leaves the pin where it is.
+   */
+  #shouldRepinPubSub(
+    pubSubNode: PubSubNode<M, F, S, RESP, TYPE_MAPPING>,
+    addressesInUse: ReadonlySet<string>,
+    reconnectingAddresses: ReadonlySet<string>
+  ) {
+    const { address, client } = pubSubNode;
+    if (!addressesInUse.has(address)) return true;
+    if (client.isReady || !reconnectingAddresses.has(address)) return false;
+
+    for (const candidate of addressesInUse) {
+      if (candidate !== address && !reconnectingAddresses.has(candidate)) return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Picks the node to pin pub/sub to, preferring one that looks reachable
+   * right now: addresses the reconnection tracker knows are reconnecting are
+   * dropped, and among what is left a node whose own client is already ready
+   * wins — the same ready-first order `#discoverWithKnownNodes` uses. If every
+   * node is reconnecting there is nowhere better to go, so the full list is
+   * used rather than leaving pub/sub unpinned.
+   */
+  #pickPubSubNode(avoidAddresses: ReadonlySet<string> = this.#reconnectionTracker.reconnectingAddresses) {
+    const ready: Array<ShardNode<M, F, S, RESP, TYPE_MAPPING>> = [],
+      reachable: Array<ShardNode<M, F, S, RESP, TYPE_MAPPING>> = [],
+      all: Array<ShardNode<M, F, S, RESP, TYPE_MAPPING>> = [];
+
+    for (const nodes of [this.masters, this.replicas]) {
+      for (const node of nodes) {
+        all.push(node);
+        if (avoidAddresses.has(node.address)) continue;
+        (node.client?.isReady ? ready : reachable).push(node);
+      }
+    }
+
+    const pool = ready.length ? ready : reachable.length ? reachable : all;
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  async #initiatePubSubClient(
+    toResubscribe?: PubSubToResubscribe,
+    avoidAddresses?: ReadonlySet<string>
+  ) {
+    const node = this.#pickPubSubNode(avoidAddresses),
       client = this.#createClient(node, false);
 
     const pubSubNode: PubSubNode<M, F, S, RESP, TYPE_MAPPING> = {
