@@ -127,6 +127,39 @@ describe('PubSubProxy.changeNode while the subscriber is still connecting', func
     }
   });
 
+  it('destroy() stops a still-connecting subscriber and rejects its pending subscribe', async () => {
+    const { attempts, reconnectStrategy, stopRetrying } = trackReconnects();
+    const proxy = new PubSubProxy({ socket: { reconnectStrategy } }, () => {});
+
+    try {
+      await proxy.changeNode(closedNode(7005));
+      const subscribePromise = proxy.subscribe('channel', () => {});
+
+      await waitUntil('first reconnect attempt on 7005', () => (attempts.get('7005')?.length ?? 0) >= 1);
+
+      proxy.destroy();
+
+      // The pending subscribe() must reject promptly rather than hanging forever.
+      await assert.rejects(
+        Promise.race([
+          subscribePromise,
+          sleep(2000).then(() => 'still-pending')
+        ])
+      );
+
+      const countAfterDestroy = attempts.get('7005')?.length ?? 0;
+      await sleep(700);
+      assert.equal(
+        attempts.get('7005')?.length ?? 0,
+        countAfterDestroy,
+        'destroyed subscriber must not keep reconnecting in the background'
+      );
+    } finally {
+      stopRetrying();
+      proxy.destroy();
+    }
+  });
+
   // The closed-port cases above never accept a connection, so they cannot see
   // a replacement that is already subscribed when the superseded connect fails.
   // Sequence: live subscription, move to a down node, queue another subscribe
