@@ -1019,8 +1019,11 @@ export default class RedisCluster<
      */
     bounded = true
   ) {
-    return (await this._self._slots.getPubSubClient(bounded))
-      .SUBSCRIBE(channels, listener, bufferMode);
+    const client = await this._self._slots.getPubSubClient(bounded);
+    await client.SUBSCRIBE(channels, listener, bufferMode);
+    if (this._self._slots.pubSubNode && this._self._slots.pubSubNode.client !== client) {
+      await this._self._slots.getPubSubClient(bounded);
+    }
   }
 
   subscribe = this.SUBSCRIBE;
@@ -1047,8 +1050,11 @@ export default class RedisCluster<
      */
     bounded = true
   ) {
-    return (await this._self._slots.getPubSubClient(bounded))
-      .PSUBSCRIBE(patterns, listener, bufferMode);
+    const client = await this._self._slots.getPubSubClient(bounded);
+    await client.PSUBSCRIBE(patterns, listener, bufferMode);
+    if (this._self._slots.pubSubNode && this._self._slots.pubSubNode.client !== client) {
+      await this._self._slots.getPubSubClient(bounded);
+    }
   }
 
   pSubscribe = this.PSUBSCRIBE;

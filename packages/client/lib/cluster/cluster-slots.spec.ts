@@ -7,6 +7,7 @@ import { RedisClusterClientOptions } from './index';
 import RedisClusterSlots, { groupCommandsByDestination, splitInFlightChainTail } from './cluster-slots';
 import type { MasterNode, Shard, ShardNode } from './cluster-slots';
 import type { CommandToWrite } from '../client/commands-queue';
+import { PUBSUB_TYPE } from '../client/pub-sub';
 import { ClientClosedError, SocketClosedUnexpectedlyError, TimeoutError } from '../errors';
 import { SMIGRATED_EVENT, type SMigratedEvent } from '../client/enterprise-maintenance-manager';
 
@@ -1126,6 +1127,13 @@ describe('RedisClusterSlots', () => {
         client: {
           _clientId: 'stale-pub-sub',
           destroy() {},
+          _getQueue: () => ({
+            removeAllPubSubListeners: () => ({
+              [PUBSUB_TYPE.CHANNELS]: new Map(),
+              [PUBSUB_TYPE.PATTERNS]: new Map(),
+              [PUBSUB_TYPE.SHARDED]: new Map()
+            })
+          }),
           getPubSubListeners: () => new Map(),
         },
       } as unknown as NonNullable<typeof slots.pubSubNode>;
@@ -1201,6 +1209,501 @@ describe('RedisClusterSlots', () => {
         'a stale connect rejection must not clear the replacement');
 
       slots.destroy();
+    });
+  });
+
+  describe('pubSubNode re-pick on unreachable node (#3685)', () => {
+    type TestSlots = RedisClusterSlots<
+      Record<string, never>,
+      Record<string, never>,
+      Record<string, never>,
+      2,
+      Record<string, never>
+    >;
+
+    function buildSlotsReply(nodes: Array<{ from: number; to: number; port: number; id: string }>) {
+      return `*${nodes.length}\r\n` + nodes.map(n =>
+        `*3\r\n:${n.from}\r\n:${n.to}\r\n*3\r\n$9\r\n127.0.0.1\r\n:${n.port}\r\n$${n.id.length}\r\n${n.id}\r\n`
+      ).join('');
+    }
+
+    function createMockRedisServer(getSlotsReply: () => string, subscribedChannels: string[]) {
+      const sockets = new Set<net.Socket>();
+      const server = net.createServer(socket => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+        socket.on('data', chunk => {
+          const text = chunk.toString('utf8');
+          if (/CLUSTER\r\n\$5\r\nSLOTS/i.test(text)) {
+            socket.write(getSlotsReply());
+            return;
+          }
+          const subMatch = text.match(/SUBSCRIBE\r\n([\s\S]+)/i);
+          if (subMatch) {
+            const channelMatches = [...subMatch[1].matchAll(/\$\d+\r\n([^\r\n]+)\r\n/g)];
+            channelMatches.forEach((m, idx) => {
+              const channel = m[1];
+              subscribedChannels.push(channel);
+              socket.write(
+                `*3\r\n$9\r\nsubscribe\r\n$${Buffer.byteLength(channel)}\r\n${channel}\r\n:${idx + 1}\r\n`
+              );
+            });
+            return;
+          }
+          if (/PING/i.test(text)) {
+            socket.write('+PONG\r\n');
+            return;
+          }
+          socket.write('+OK\r\n');
+        });
+      });
+
+      return {
+        server,
+        listen: () => new Promise<number>((resolve, reject) => {
+          server.on('error', reject);
+          server.listen(0, '127.0.0.1', () => {
+            resolve((server.address() as net.AddressInfo).port);
+          });
+        }),
+        close: () => new Promise<void>(resolve => {
+          for (const s of sockets) s.destroy();
+          server.close(() => resolve());
+        })
+      };
+    }
+
+    async function reserveClosedPort(): Promise<number> {
+      const tmp = net.createServer();
+      await new Promise<void>(resolve => tmp.listen(0, '127.0.0.1', resolve));
+      const { port } = tmp.address() as net.AddressInfo;
+      await new Promise<void>(resolve => tmp.close(() => resolve()));
+      return port;
+    }
+
+    async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate()) {
+        if (Date.now() > deadline) {
+          throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+
+    it('re-picks off a dead node onto a live node and preserves parked listeners', async function () {
+      this.timeout(8000);
+
+      const subscribedChannels: string[] = [];
+      const deadPort = await reserveClosedPort();
+      let livePort = 0;
+
+      const live = createMockRedisServer(
+        () => buildSlotsReply([
+          { from: 0, to: 8191, port: deadPort, id: 'dead1' },
+          { from: 8192, to: 16383, port: livePort, id: 'live1' }
+        ]),
+        subscribedChannels
+      );
+      livePort = await live.listen();
+
+      const origRandom = Math.random;
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: livePort } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          topologyRefreshOnReconnectionAttemptStrategy: 40,
+          RESP: 2 as const
+        }, () => true, 'test-repick');
+
+        await slots.connect();
+
+        // Force the initial pub/sub pick onto the dead shard (index 0)
+        Math.random = () => 0;
+        const firstAttempt = slots.getPubSubClient(false);
+        Math.random = origRandom;
+
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${deadPort}`);
+
+        // Park a listener in toResubscribe on the dead pin (simulating a
+        // prior move/failover whose resubscribe landed on an unreachable node)
+        const listener = () => {};
+        slots.pubSubNode!.toResubscribe = {
+          [PUBSUB_TYPE.CHANNELS]: new Map([['news', { buffers: new Set(), strings: new Set([listener]) }]]),
+          [PUBSUB_TYPE.PATTERNS]: new Map()
+        };
+
+        // The dead node emits `reconnecting`, triggering a topology refresh
+        // which releases the dead pin, re-picks the live node, carries over
+        // `toResubscribe`, and lets the unbounded waiter follow the new pin.
+        const liveClient = await firstAttempt;
+
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${livePort}`);
+        assert.equal(liveClient, slots.pubSubNode?.client);
+        assert.equal(liveClient.isReady, true);
+
+        await waitFor(() => subscribedChannels.includes('news'));
+        assert.ok(
+          liveClient.getPubSubListeners(PUBSUB_TYPE.CHANNELS).has('news'),
+          'parked channel listener must survive re-pick onto the live node'
+        );
+      } finally {
+        Math.random = origRandom;
+        slots?.destroy();
+        await live.close();
+      }
+    });
+
+    it('unbounded getPubSubClient(false) follows a cleared pin when no listeners were parked', async function () {
+      this.timeout(8000);
+
+      const subscribedChannels: string[] = [];
+      const deadPort = await reserveClosedPort();
+      let livePort = 0;
+
+      const live = createMockRedisServer(
+        () => buildSlotsReply([
+          { from: 0, to: 8191, port: deadPort, id: 'dead1' },
+          { from: 8192, to: 16383, port: livePort, id: 'live1' }
+        ]),
+        subscribedChannels
+      );
+      livePort = await live.listen();
+
+      const origRandom = Math.random;
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: livePort } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          topologyRefreshOnReconnectionAttemptStrategy: 40,
+          RESP: 2 as const
+        }, () => true, 'test-waiter-follow');
+
+        await slots.connect();
+
+        // Force initial pick onto the dead node with no parked listeners
+        Math.random = () => 0;
+        const internalWaiter = slots.getPubSubClient(false);
+        Math.random = origRandom;
+
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${deadPort}`);
+
+        // Once the refresh clears the dead pin, internalWaiter must NOT reject
+        // with ClientClosedError; it must follow through and connect to livePort.
+        const client = await internalWaiter;
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${livePort}`);
+        assert.equal(client.isReady, true);
+      } finally {
+        Math.random = origRandom;
+        slots?.destroy();
+        await live.close();
+      }
+    });
+
+    it('keeps the pubSubNode pin on a single-node cluster when no other candidate exists', async function () {
+      this.timeout(8000);
+
+      const subscribedChannels: string[] = [];
+      const deadPort = await reserveClosedPort();
+
+      // Discovery server advertises a single-node topology pointing to deadPort
+      const discovery = createMockRedisServer(
+        () => buildSlotsReply([{ from: 0, to: 16383, port: deadPort, id: 'only1' }]),
+        subscribedChannels
+      );
+      const discoveryPort = await discovery.listen();
+
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: discoveryPort } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          topologyRefreshOnReconnectionAttemptStrategy: 40,
+          RESP: 2 as const
+        }, () => true, 'test-single-node');
+
+        await slots.connect();
+
+        const waiter = slots.getPubSubClient(false);
+        waiter.catch(() => {});
+
+        const originalPin = slots.pubSubNode;
+        assert.equal(originalPin?.address, `127.0.0.1:${deadPort}`);
+
+        // Wait until at least one reconnection attempt has been recorded, then
+        // explicitly rediscover — with no alternative candidate, the pin stays.
+        await new Promise(resolve => setTimeout(resolve, 120));
+        await slots.rediscover();
+
+        assert.equal(
+          slots.pubSubNode,
+          originalPin,
+          'single-node cluster must keep its pubSubNode pin'
+        );
+      } finally {
+        slots?.destroy();
+        await discovery.close();
+      }
+    });
+
+    it('does not re-pick when topologyRefreshOnReconnectionAttemptStrategy is false', async function () {
+      this.timeout(8000);
+
+      const subscribedChannels: string[] = [];
+      const deadPort = await reserveClosedPort();
+      let livePort = 0;
+
+      const live = createMockRedisServer(
+        () => buildSlotsReply([
+          { from: 0, to: 8191, port: deadPort, id: 'dead1' },
+          { from: 8192, to: 16383, port: livePort, id: 'live1' }
+        ]),
+        subscribedChannels
+      );
+      livePort = await live.listen();
+
+      const origRandom = Math.random;
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: livePort } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          topologyRefreshOnReconnectionAttemptStrategy: false,
+          RESP: 2 as const
+        }, () => true, 'test-repick-disabled');
+
+        await slots.connect();
+
+        Math.random = () => 0;
+        const waiter = slots.getPubSubClient(false);
+        Math.random = origRandom;
+        waiter.catch(() => {});
+
+        const originalPin = slots.pubSubNode;
+        assert.equal(originalPin?.address, `127.0.0.1:${deadPort}`);
+
+        await new Promise(resolve => setTimeout(resolve, 120));
+        await slots.rediscover();
+
+        assert.equal(
+          slots.pubSubNode,
+          originalPin,
+          'pubSubNode must not re-pick when topologyRefreshOnReconnectionAttemptStrategy is false'
+        );
+      } finally {
+        Math.random = origRandom;
+        slots?.destroy();
+        await live.close();
+      }
+    });
+
+    it('cancels unbounded getPubSubClient(false) when removeAllPubSubListeners() drains the cluster', async function () {
+      this.timeout(8000);
+
+      const subscribedChannels: string[] = [];
+      const deadPort = await reserveClosedPort();
+      let livePort = 0;
+
+      const live = createMockRedisServer(
+        () => buildSlotsReply([
+          { from: 0, to: 8191, port: deadPort, id: 'dead1' },
+          { from: 8192, to: 16383, port: livePort, id: 'live1' }
+        ]),
+        subscribedChannels
+      );
+      livePort = await live.listen();
+
+      const origRandom = Math.random;
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: livePort } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          RESP: 2 as const
+        }, () => true, 'test-drain-cancel');
+
+        await slots.connect();
+
+        Math.random = () => 0;
+        const internalWaiter = slots.getPubSubClient(false);
+        Math.random = origRandom;
+
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${deadPort}`);
+
+        // Explicit listener handoff (e.g. multi-db switch) drains pub/sub while keeping the cluster open
+        slots.removeAllPubSubListeners();
+
+        await assert.rejects(internalWaiter, ClientClosedError);
+        assert.equal(
+          slots.pubSubNode,
+          undefined,
+          'drained cluster must not recreate a pubSubNode pin for a cancelled recovery waiter'
+        );
+      } finally {
+        Math.random = origRandom;
+        slots?.destroy();
+        await live.close();
+      }
+    });
+
+    it('executeUnsubscribeCommand does not clear the replacement pin when unsubscribing one of two channels during reconnect', async function () {
+      this.timeout(8000);
+
+      const subscribedA: string[] = [];
+      const subscribedB: string[] = [];
+      let portA = 0;
+      let portB = 0;
+
+      const slotsReply = () => buildSlotsReply([
+        { from: 0, to: 8191, port: portA, id: 'nodeA' },
+        { from: 8192, to: 16383, port: portB, id: 'nodeB' }
+      ]);
+
+      const serverA = createMockRedisServer(slotsReply, subscribedA);
+      const serverB = createMockRedisServer(slotsReply, subscribedB);
+      portA = await serverA.listen();
+      portB = await serverB.listen();
+
+      const origRandom = Math.random;
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: portB } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          topologyRefreshOnReconnectionAttemptStrategy: 40,
+          RESP: 2 as const
+        }, () => true, 'test-unsub-identity');
+
+        await slots.connect();
+
+        // Pin pubSubNode onto nodeA and subscribe to two channels
+        Math.random = () => 0;
+        const clientA = await slots.getPubSubClient();
+        Math.random = origRandom;
+
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${portA}`);
+        await clientA.subscribe('ch1', () => {});
+        await clientA.subscribe('ch2', () => {});
+
+        // Drop nodeA so the pin enters reconnecting, then queue an unsubscribe
+        // for ch1 while ch2 remains subscribed.
+        await serverA.close();
+        await waitFor(() => !clientA.isReady);
+
+        const unsubPromise = slots.executeUnsubscribeCommand(c => c.unsubscribe('ch1'));
+        await unsubPromise;
+
+        // Background topology refresh re-picks onto nodeB; executeUnsubscribeCommand
+        // resolving on the drained clientA must NOT clear the new nodeB pin, and
+        // ch2 must survive on nodeB.
+        await waitFor(() => slots!.pubSubNode?.address === `127.0.0.1:${portB}` && slots!.pubSubNode.client.isReady);
+        await waitFor(() => subscribedB.includes('ch2'));
+
+        assert.equal(slots.pubSubNode?.address, `127.0.0.1:${portB}`);
+        assert.ok(
+          slots.pubSubNode!.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS).has('ch2'),
+          'untouched channel ch2 must survive re-pick'
+        );
+        assert.equal(
+          slots.pubSubNode!.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS).has('ch1'),
+          false,
+          'unsubscribed channel ch1 must not be carried over'
+        );
+      } finally {
+        Math.random = origRandom;
+        slots?.destroy();
+        await serverA.close();
+        await serverB.close();
+      }
+    });
+
+    it('carries an in-flight unacknowledged subscribe queued on a reconnecting pin onto the new node', async function () {
+      this.timeout(8000);
+
+      const subscribedA: string[] = [];
+      const subscribedB: string[] = [];
+      let portA = 0;
+      let portB = 0;
+
+      const slotsReply = () => buildSlotsReply([
+        { from: 0, to: 8191, port: portA, id: 'nodeA' },
+        { from: 8192, to: 16383, port: portB, id: 'nodeB' }
+      ]);
+
+      const serverA = createMockRedisServer(slotsReply, subscribedA);
+      const serverB = createMockRedisServer(slotsReply, subscribedB);
+      portA = await serverA.listen();
+      portB = await serverB.listen();
+
+      const origRandom = Math.random;
+      let slots: TestSlots | undefined;
+      try {
+        slots = new RedisClusterSlots({
+          rootNodes: [{ socket: { host: '127.0.0.1', port: portB } }],
+          defaults: {
+            socket: { reconnectStrategy: () => 25, connectTimeout: 200 },
+            disableClientInfo: true
+          },
+          minimizeConnections: true,
+          topologyRefreshOnReconnectionAttemptStrategy: 40,
+          RESP: 2 as const
+        }, () => true, 'test-inflight-sub');
+
+        await slots.connect();
+
+        // Pin pubSubNode onto nodeA and establish an initial subscription
+        Math.random = () => 0;
+        const clientA = await slots.getPubSubClient();
+        Math.random = origRandom;
+
+        await clientA.subscribe('ch1', () => {});
+
+        // Drop nodeA so clientA is reconnecting, then queue a second subscribe
+        // that cannot be acknowledged by nodeA before the re-pick runs.
+        await serverA.close();
+        await waitFor(() => !clientA.isReady);
+
+        const pendingSub = clientA.subscribe('ch2', () => {});
+        pendingSub.catch(() => {});
+
+        await waitFor(() => slots!.pubSubNode?.address === `127.0.0.1:${portB}` && slots!.pubSubNode.client.isReady);
+        await waitFor(() => subscribedB.includes('ch1') && subscribedB.includes('ch2'));
+
+        const listeners = slots.pubSubNode!.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS);
+        assert.ok(listeners.has('ch1'), 'previously acknowledged channel must land on the new node');
+        assert.ok(listeners.has('ch2'), 'queued unacknowledged channel must land on the new node');
+      } finally {
+        Math.random = origRandom;
+        slots?.destroy();
+        await serverA.close();
+        await serverB.close();
+      }
     });
   });
 });

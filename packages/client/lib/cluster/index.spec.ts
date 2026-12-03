@@ -1424,6 +1424,97 @@ describe('Cluster', () => {
       testTimeout: 30000
     });
 
+    // #3685: when the dedicated pub/sub node becomes unreachable while other
+    // nodes stay alive, the background topology refresh moves the pub/sub pin
+    // onto a live node and keeps existing subscriptions working.
+    testUtils.testWithCluster('pub/sub node moves off an unreachable node and keeps its listeners (#3685)', async cluster => {
+      await cluster.connect();
+
+      const masters = [...new Set(cluster.slots.map(shard => shard.master))];
+      assert.ok(masters.length >= 2, 'needs two masters');
+
+      let blockedPort: number | undefined;
+      const socketsByPort = new Map<number, Set<net.Socket>>();
+      const createConnection = net.createConnection;
+      const connectStub = stub(net, 'createConnection').callsFake(((options: net.NetConnectOpts) => {
+        const port = (options as net.TcpNetConnectOpts).port;
+        if (blockedPort !== undefined && port === blockedPort) {
+          return new net.Socket(options);
+        }
+        const socket = createConnection(options);
+        if (typeof port === 'number') {
+          let set = socketsByPort.get(port);
+          if (!set) {
+            set = new Set();
+            socketsByPort.set(port, set);
+          }
+          set.add(socket);
+          socket.once('close', () => set!.delete(socket));
+        }
+        return socket;
+      }) as typeof net.createConnection);
+
+      const dup = cluster.duplicate({
+        topologyRefreshOnReconnectionAttemptStrategy: 100,
+        defaults: {
+          socket: { connectTimeout: 500, reconnectStrategy: () => 50 }
+        },
+        rootNodes: masters.map(m => ({ socket: { host: m.host, port: m.port } }))
+      });
+      dup.on('error', () => {});
+
+      const received: Array<string> = [];
+      try {
+        await dup.connect();
+        await dup.subscribe('ch3685', message => received.push(message));
+
+        assert.ok(dup.pubSubNode, 'pubSubNode must be pinned after subscribe()');
+        const initialAddress = dup.pubSubNode.address;
+        blockedPort = Number(initialAddress.split(':').pop());
+
+        // Block future connections to the pinned pub/sub node and drop its
+        // active sockets so it enters `reconnecting` and drives a refresh.
+        for (const s of socketsByPort.get(blockedPort) ?? []) {
+          s.destroy(new Error('simulated pub/sub node outage'));
+        }
+
+        for (let i = 0; ; i++) {
+          if (
+            dup.pubSubNode &&
+            dup.pubSubNode.address !== initialAddress &&
+            dup.pubSubNode.client.isReady
+          ) {
+            break;
+          }
+          if (i === 40) {
+            assert.fail(`pubSubNode did not move off ${initialAddress}`);
+          }
+          await setTimeout(250);
+        }
+
+        const liveMaster = masters.find(m => m.port !== blockedPort)!;
+        await (await cluster.nodeClient(liveMaster)).publish('ch3685', 'after-repick');
+        for (let i = 0; !received.includes('after-repick'); i++) {
+          if (i === 20) {
+            assert.fail('subscriber did not receive message after re-pick');
+          }
+          await setTimeout(100);
+        }
+
+        assert.deepEqual(received, ['after-repick']);
+      } finally {
+        connectStub.restore();
+        dup.destroy();
+      }
+    }, {
+      serverArguments: [],
+      numberOfMasters: 2,
+      numberOfReplicas: 0,
+      minimumDockerVersion: [7],
+      disableClusterSetup: true,
+      testTimeout: 30000
+    });
+
     testUtils.testWithCluster('retries a node connect cut short by a failover demoting the node', async cluster => {
       await cluster.connect();
 

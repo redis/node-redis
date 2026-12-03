@@ -282,6 +282,7 @@ export default class RedisClusterSlots<
   replicas = new Array<ShardNode<M, F, S, RESP, TYPE_MAPPING>>();
   readonly nodeByAddress = new Map<string, MasterNode<M, F, S, RESP, TYPE_MAPPING> | ShardNode<M, F, S, RESP, TYPE_MAPPING>>();
   pubSubNode?: PubSubNode<M, F, S, RESP, TYPE_MAPPING>;
+  #pubSubDrainEpoch = 0;
   clientSideCache?: PooledClientSideCacheProvider;
   /**
    * One fieldset registry for the whole cluster: HIMPORT PREPARE fans out to all masters
@@ -440,44 +441,57 @@ export default class RedisClusterSlots<
         }
       }
 
-      if (this.pubSubNode && !addressesInUse.has(this.pubSubNode.address)) {
-        const pending = this.pubSubNode.toResubscribe,
-          channelsListeners = mergePubSubTypeListeners(
-            this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.CHANNELS),
-            pending?.[PUBSUB_TYPE.CHANNELS]
-          ),
-          patternsListeners = mergePubSubTypeListeners(
-            this.pubSubNode.client.getPubSubListeners(PUBSUB_TYPE.PATTERNS),
-            pending?.[PUBSUB_TYPE.PATTERNS]
-          );
+      if (this.pubSubNode) {
+        const reconnectingAddresses = this.#reconnectionTracker.reconnectingAddresses,
+          addressLeft = !addressesInUse.has(this.pubSubNode.address),
+          reconnectingWithAlternative =
+            !this.pubSubNode.client.isReady &&
+            reconnectingAddresses.has(this.pubSubNode.address) &&
+            this.#hasAlternativePubSubCandidate(this.pubSubNode.address, reconnectingAddresses);
 
-        this.#reconnectionTracker.removeClient(this.pubSubNode.client._clientId);
-        this.pubSubNode.client.destroy();
-        this.pubSubNode = undefined;
+        if (addressLeft || reconnectingWithAlternative) {
+          const pending = this.pubSubNode.toResubscribe,
+            drained = this.pubSubNode.client._getQueue().removeAllPubSubListeners(),
+            channelsListeners = mergePubSubTypeListeners(
+              drained[PUBSUB_TYPE.CHANNELS],
+              pending?.[PUBSUB_TYPE.CHANNELS]
+            ),
+            patternsListeners = mergePubSubTypeListeners(
+              drained[PUBSUB_TYPE.PATTERNS],
+              pending?.[PUBSUB_TYPE.PATTERNS]
+            );
 
-        if (channelsListeners.size || patternsListeners.size) {
-          const resubscribe = this.#initiatePubSubClient({
-            [PUBSUB_TYPE.CHANNELS]: channelsListeners,
-            [PUBSUB_TYPE.PATTERNS]: patternsListeners
-          });
+          this.#reconnectionTracker.removeClient(this.pubSubNode.client._clientId);
+          this.pubSubNode.client.destroy();
+          this.pubSubNode = undefined;
 
-          // Report on the re-init itself, so a failure is heard whenever it
-          // lands — including after the bounded wait below has given up. A
-          // superseded attempt is expected; anything else means the listeners
-          // are gone and the caller has to hear about it.
-          resubscribe.catch(err => {
-            if (err instanceof ClientClosedError && this.#isOpen) return;
-            if (this.#isOpen) this.#emit('error', err);
-          });
+          if (channelsListeners.size || patternsListeners.size) {
+            const resubscribe = this.#initiatePubSubClient(
+              {
+                [PUBSUB_TYPE.CHANNELS]: channelsListeners,
+                [PUBSUB_TYPE.PATTERNS]: patternsListeners
+              },
+              reconnectingWithAlternative ? reconnectingAddresses : undefined
+            );
 
-          // Unlike the node connects, this one is awaited below: a subscriber
-          // whose pub/sub node left the topology would otherwise miss
-          // everything published between the refresh returning and the
-          // resubscribe landing. The wait is bounded so an unreachable
-          // replacement cannot hang the refresh, which is the point of #3592 —
-          // running out of patience here is not a failure, and the catch above
-          // still reports one if the re-init genuinely fails.
-          pubSubResubscribe = this.#raceConnectTimeout(resubscribe).catch(() => {});
+            // Report on the re-init itself, so a failure is heard whenever it
+            // lands — including after the bounded wait below has given up. A
+            // superseded attempt is expected; anything else means the listeners
+            // are gone and the caller has to hear about it.
+            resubscribe.catch(err => {
+              if (err instanceof ClientClosedError && this.#isOpen) return;
+              if (this.#isOpen) this.#emit('error', err);
+            });
+
+            // Unlike the node connects, this one is awaited below: a subscriber
+            // whose pub/sub node left the topology would otherwise miss
+            // everything published between the refresh returning and the
+            // resubscribe landing. The wait is bounded so an unreachable
+            // replacement cannot hang the refresh, which is the point of #3592 —
+            // running out of patience here is not a failure, and the catch above
+            // still reports one if the re-init genuinely fails.
+            pubSubResubscribe = this.#raceConnectTimeout(resubscribe).catch(() => {});
+          }
         }
       }
 
@@ -1258,6 +1272,7 @@ export default class RedisClusterSlots<
    * recovering old cluster re-delivering to the same listeners.
    */
   removeAllPubSubListeners(): PubSubListeners {
+    this.#pubSubDrainEpoch++;
     const merged: PubSubListeners = {
       [PUBSUB_TYPE.CHANNELS]: new Map(),
       [PUBSUB_TYPE.PATTERNS]: new Map(),
@@ -1358,6 +1373,7 @@ export default class RedisClusterSlots<
   destroy() {
     this.#isOpen = false;
     this.#isReady = false;
+    this.#pubSubDrainEpoch++;
     this.#shutDown = true;
 
     for (const client of this.#clients()) {
@@ -1401,6 +1417,7 @@ export default class RedisClusterSlots<
   async #destroy(fn: (client: RedisClientType<M, F, S, RESP>) => Promise<unknown>): Promise<void> {
     this.#isOpen = false;
     this.#isReady = false;
+    this.#pubSubDrainEpoch++;
     this.#shutDown = true;
 
     const promises = [];
@@ -1664,24 +1681,97 @@ export default class RedisClusterSlots<
    * `false` and waits as long as it takes, because the old queue has already
    * given up its listeners by then and a timeout would drop them for good.
    */
-  getPubSubClient(bounded = true): Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>> {
+  async getPubSubClient(bounded = true): Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>> {
     this.#assertReady();
 
-    const wait = (connectPromise: Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>>) =>
-      bounded ? this.#raceConnectTimeout(connectPromise) : connectPromise;
+    if (bounded) {
+      if (!this.pubSubNode) return this.#raceConnectTimeout(this.#initiatePubSubClient());
 
-    if (!this.pubSubNode) return wait(this.#initiatePubSubClient());
+      return this.pubSubNode.connectPromise ?
+        this.#raceConnectTimeout(this.pubSubNode.connectPromise) :
+        this.pubSubNode.client;
+    }
 
-    return this.pubSubNode.connectPromise ?
-      wait(this.pubSubNode.connectPromise) :
-      Promise.resolve(this.pubSubNode.client);
+    const drainEpoch = this.#pubSubDrainEpoch;
+    let excludedAddresses: Set<string> | undefined;
+    while (true) {
+      this.#assertReady();
+
+      const pubSubNode = this.pubSubNode;
+      if (!pubSubNode) {
+        const attempt = this.#initiatePubSubClient(undefined, excludedAddresses);
+        const attemptedAddress = this.pubSubNode?.address;
+        try {
+          return await attempt;
+        } catch (err) {
+          if (err instanceof ClientClosedError && this.#isOpen && this.#pubSubDrainEpoch === drainEpoch) {
+            if (attemptedAddress) {
+              (excludedAddresses ??= new Set()).add(attemptedAddress);
+            }
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (!pubSubNode.connectPromise) {
+        return pubSubNode.client;
+      }
+
+      try {
+        return await pubSubNode.connectPromise;
+      } catch (err) {
+        // A topology refresh replaced or cleared the pinned pub/sub node while
+        // this internal recovery call was waiting; follow the new pin instead
+        // of surfacing ClientClosedError and dropping the caller's listeners.
+        // If removeAllPubSubListeners() intentionally drained this cluster (e.g.
+        // multi-db handoff), stop waiting so we do not recreate a pin here.
+        if (
+          err instanceof ClientClosedError &&
+          this.#isOpen &&
+          this.#pubSubDrainEpoch === drainEpoch &&
+          this.pubSubNode !== pubSubNode
+        ) {
+          (excludedAddresses ??= new Set()).add(pubSubNode.address);
+          continue;
+        }
+        throw err;
+      }
+    }
   }
 
-  async #initiatePubSubClient(toResubscribe?: PubSubToResubscribe) {
-    const index = Math.floor(Math.random() * (this.masters.length + this.replicas.length)),
-      node = index < this.masters.length ?
-        this.masters[index] :
-        this.replicas[index - this.masters.length],
+  #hasAlternativePubSubCandidate(
+    currentAddress: string,
+    reconnectingAddresses: ReadonlySet<string>
+  ): boolean {
+    for (const node of this.masters) {
+      if (node.address !== currentAddress && !reconnectingAddresses.has(node.address)) {
+        return true;
+      }
+    }
+    for (const node of this.replicas) {
+      if (node.address !== currentAddress && !reconnectingAddresses.has(node.address)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async #initiatePubSubClient(
+    toResubscribe?: PubSubToResubscribe,
+    excludedAddresses?: ReadonlySet<string>
+  ) {
+    const allNodes: Array<ShardNode<M, F, S, RESP, TYPE_MAPPING>> = [
+      ...this.masters,
+      ...this.replicas
+    ];
+    const reconnecting = this.#reconnectionTracker.reconnectingAddresses;
+    const healthy = allNodes.filter(
+      n => !reconnecting.has(n.address) && !excludedAddresses?.has(n.address)
+    );
+    const ready = healthy.filter(n => n.client?.isReady);
+    const candidates = ready.length ? ready : healthy.length ? healthy : allNodes;
+    const node = candidates[Math.floor(Math.random() * candidates.length)],
       client = this.#createClient(node, false);
 
     const pubSubNode: PubSubNode<M, F, S, RESP, TYPE_MAPPING> = {
@@ -1750,7 +1840,7 @@ export default class RedisClusterSlots<
     const client = await this.getPubSubClient();
     await unsubscribe(client);
 
-    if (!client.isPubSubActive) {
+    if (!client.isPubSubActive && this.pubSubNode?.client === client) {
       this.#reconnectionTracker.removeClient(client._clientId);
       client.destroy();
       this.pubSubNode = undefined;
