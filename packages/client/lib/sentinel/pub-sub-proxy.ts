@@ -163,9 +163,10 @@ export class PubSubProxy extends EventEmitter {
         return client;
       })
       .catch(err => {
-        // destroy() leaves a connecting client to finish on its own, so a
-        // later adopt or changeNode may have seated a replacement: clear the
-        // state only if it is still ours, or the stale rejection orphans it.
+        // destroy() and changeNode() clear #state and destroy the connecting
+        // client, and a later adopt or changeNode may have seated a replacement
+        // before this rejection settles: clear #state only if it is still ours,
+        // or the stale rejection orphans the replacement.
         // A superseded connect must not fail the op waiting on it. Hand that
         // op to the replacement: its connectPromise while it is still
         // connecting, otherwise the client itself.
@@ -417,12 +418,9 @@ export class PubSubProxy extends EventEmitter {
   destroy() {
     this.#subscriptions = undefined;
     if (this.#state === undefined) return;
-    
-    // `connectPromise` already handles the case of `this.#pubSubState = undefined`
-    if (!this.#state.connectPromise) {
-      this.#state.client.destroy();
-    }
-    
+
+    const { client } = this.#state;
     this.#state = undefined;
+    client.destroy();
   }
 }

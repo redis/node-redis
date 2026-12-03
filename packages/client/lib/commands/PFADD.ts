@@ -6,7 +6,7 @@ export default {
   parseCommand(parser: CommandParser, key: RedisArgument, element?: RedisVariadicArgument) {
     parser.push('PFADD')
     parser.pushKey(key);
-    if (element) {
+    if (element !== undefined) {
       parser.pushVariadic(element);
     }
   },

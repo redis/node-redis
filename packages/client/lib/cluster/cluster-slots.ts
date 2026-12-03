@@ -23,7 +23,8 @@ export type NodeAddressMap = {
   [address: string]: NodeAddress;
 } | ((address: string) => NodeAddress | undefined);
 
-export const RESUBSCRIBE_LISTENERS_EVENT = '__resubscribeListeners'
+/** Subscribes again, on the nodes that now own them, the listeners taken off a node. */
+export type ResubscribeListeners = (listeners: Partial<PubSubListeners>) => void;
 
 /**
  * Sticky-cursor binding: which node served a RediSearch cursor. FT.CURSOR
@@ -273,6 +274,7 @@ export default class RedisClusterSlots<
   readonly #options;
   readonly #clientFactory;
   readonly #emit: EventEmitter['emit'];
+  readonly #resubscribe: ResubscribeListeners;
   readonly #clusterClientId: string;
   readonly #reconnectionTracker: ClusterReconnectionTracker;
   slots = new Array<Shard<M, F, S, RESP, TYPE_MAPPING>>(RedisClusterSlots.#SLOTS);
@@ -307,6 +309,13 @@ export default class RedisClusterSlots<
   #topologyRefreshPromise?: Promise<boolean | void>;
 
   #isOpen = false;
+  // set by close()/destroy(), cleared by connect(): unlike !#isOpen, it isn't
+  // set before the first connect()
+  #shutDown = false;
+  // nodes that left the topology (a slot migration, a refresh, or close() /
+  // destroy()): nothing tracks them any more, so nodeClient() must not open a
+  // connection for one, even after a later connect()
+  #removedNodes = new WeakSet<ShardNode<M, F, S, RESP, TYPE_MAPPING>>();
 
   get isOpen() {
     return this.#isOpen;
@@ -327,7 +336,8 @@ export default class RedisClusterSlots<
   constructor(
     options: RedisClusterOptions<M, F, S, RESP, TYPE_MAPPING>,
     emit: EventEmitter['emit'],
-    clusterClientId: string
+    clusterClientId: string,
+    resubscribe: ResubscribeListeners = () => {}
   ) {
     this.#validateOptions(options);
     this.#options = options;
@@ -345,6 +355,7 @@ export default class RedisClusterSlots<
 
     this.#clientFactory = RedisClient.factory(this.#options);
     this.#emit = emit;
+    this.#resubscribe = resubscribe;
   }
 
   async connect() {
@@ -354,6 +365,7 @@ export default class RedisClusterSlots<
 
     this.#isOpen = true;
     this.#isReady = false;
+    this.#shutDown = false;
     try {
       await this.#discoverWithRootNodes();
       // `destroy()` may have run while discovery was in flight; if so, this
@@ -494,7 +506,7 @@ export default class RedisClusterSlots<
         if (pubSub) {
           const listeners = pubSub.client._getQueue().removeAllPubSubListeners();
           if (listeners.CHANNELS.size || listeners.PATTERNS.size || listeners.SHARDED.size) {
-            this.#emit(RESUBSCRIBE_LISTENERS_EVENT, listeners);
+            this.#resubscribe(listeners);
           }
         }
 
@@ -510,7 +522,10 @@ export default class RedisClusterSlots<
           (node as MasterNode<M, F, S, RESP, TYPE_MAPPING>).pubSub = undefined;
         }
 
-        if (!inUse) this.nodeByAddress.delete(address);
+        if (!inUse) {
+          this.nodeByAddress.delete(address);
+          this.#removedNodes.add(node);
+        }
       }
 
       // Install the slot map without waiting for the node and pub/sub
@@ -559,6 +574,9 @@ export default class RedisClusterSlots<
         dbgMaintenance(`[CSlots]: Node for ${sourceAddress} does not have a client, skipping this entry`);
         continue;
       }
+      // Keep the source's client for the whole migration: if it terminates while
+      // we await below, the 'terminated' handler clears sourceNode.client.
+      const sourceClient = sourceNode.client;
 
       // Track all slots being moved for this entry (used for pubsub listener handling)
       const allMovingSlots = new Set<number>();
@@ -568,7 +586,7 @@ export default class RedisClusterSlots<
       try {
         // 1. Pausing
         // 1.1 Normal
-        sourceNode.client?._pause();
+        sourceClient._pause();
         // 1.2 Sharded pubsub
         if ('pubSub' in sourceNode) {
           sourceNode.pubSub?.client._pause();
@@ -641,13 +659,13 @@ export default class RedisClusterSlots<
           // transaction on that connection. Instead, extractCommandsForSlots()
           // itself leaves an in-flight chain's tail (and anything queued after
           // it) on source to preserve ordering; see its docstring.
-          const commandsForDestination = sourceNode.client._getQueue().extractCommandsForSlots(destinationSlots);
+          const commandsForDestination = sourceClient._getQueue().extractCommandsForSlots(destinationSlots);
           if (commandsForDestination.length > 0) {
             if (destMasterNode.client) {
               destMasterNode.client._getQueue().prependCommandsToWrite(commandsForDestination);
               dbgMaintenance(`[CSlots]: Extracted ${commandsForDestination.length} commands for ${destinationSlots.size} slots, prepended to ${destMasterNode.address}`);
             } else {
-              sourceNode.client._getQueue().rejectCommands(commandsForDestination, new DisconnectsClientError());
+              sourceClient._getQueue().rejectCommands(commandsForDestination, new DisconnectsClientError());
               dbgMaintenance(`[CSlots]: Rejected ${commandsForDestination.length} commands for ${destinationSlots.size} slots because ${destMasterNode.address} has no client`);
             }
           }
@@ -665,7 +683,7 @@ export default class RedisClusterSlots<
         const inflightClients: Array<{ client: RedisClientType<M, F, S, RESP, TYPE_MAPPING>, promise: Promise<boolean> }> = [];
         const inflightOptions = { timeoutMs: INFLIGHT_TIMEOUT_MS, flushOnTimeout: true };
 
-        inflightClients.push({ client: sourceNode.client, promise: sourceNode.client._getQueue().waitForInflightCommandsToComplete(inflightOptions) });
+        inflightClients.push({ client: sourceClient, promise: sourceClient._getQueue().waitForInflightCommandsToComplete(inflightOptions) });
         if ('pubSub' in sourceNode && sourceNode.pubSub !== undefined) {
           inflightClients.push({ client: sourceNode.pubSub.client, promise: sourceNode.pubSub.client._getQueue().waitForInflightCommandsToComplete(inflightOptions) });
         }
@@ -689,7 +707,7 @@ export default class RedisClusterSlots<
           // Handle sharded pubsub listeners for moving slots
           if ('pubSub' in sourceNode) {
             const listeners = sourceNode.pubSub?.client._getQueue().removeShardedPubSubListenersForSlots(allMovingSlots);
-            this.#emit(RESUBSCRIBE_LISTENERS_EVENT, listeners);
+            if (listeners) this.#resubscribe(listeners);
           }
 
           // The source keeps serving its remaining slots, so a desynced
@@ -700,24 +718,24 @@ export default class RedisClusterSlots<
           }
 
           // Unpause source since it still has slots
-          sourceNode.client?._unpause();
+          sourceClient._unpause();
           if ('pubSub' in sourceNode) {
             sourceNode.pubSub?.client._unpause();
           }
         } else {
           // Source has no slots left - move remaining commands to their current slot owners
-          const remainingCommands = sourceNode.client._getQueue().extractAllCommands();
+          const remainingCommands = sourceClient._getQueue().extractAllCommands();
           if (remainingCommands.length > 0) {
             // A chain (MULTI/pipeline) that's already partially written to the
             // socket has the rest of its commands sitting in `#waitingForReply`,
             // out of view. The tail still in `#toWrite` can't be safely
             // relocated on its own - it would run as a fragment of the
             // transaction on a different node than the part already sent.
-            const chainInExecution = sourceNode.client._getQueue().chainInExecution;
+            const chainInExecution = sourceClient._getQueue().chainInExecution;
             const { inFlightChainTail, relocatable } = splitInFlightChainTail(remainingCommands, chainInExecution);
 
             if (inFlightChainTail.length > 0) {
-              sourceNode.client._getQueue().rejectCommands(inFlightChainTail, new DisconnectsClientError());
+              sourceClient._getQueue().rejectCommands(inFlightChainTail, new DisconnectsClientError());
               dbgMaintenance(`[CSlots]: Rejected ${inFlightChainTail.length} commands from a chain already partially sent to the server, can't be safely relocated`);
             }
 
@@ -725,7 +743,7 @@ export default class RedisClusterSlots<
               const { byDestination: commandsByDestination, unrouted } = groupCommandsByDestination(relocatable, this.slots, lastDestNode);
 
               if (unrouted.length > 0) {
-                sourceNode.client._getQueue().rejectCommands(unrouted, new DisconnectsClientError());
+                sourceClient._getQueue().rejectCommands(unrouted, new DisconnectsClientError());
                 dbgMaintenance(`[CSlots]: Rejected ${unrouted.length} commands with no resolvable slot owner and no fallback destination`);
               }
 
@@ -736,7 +754,7 @@ export default class RedisClusterSlots<
                   destNode.client._unpause();
                   dbgMaintenance(`[CSlots]: Moved ${commands.length} remaining commands to ${destNode.address}`);
                 } else {
-                  sourceNode.client._getQueue().rejectCommands(commands, new DisconnectsClientError());
+                  sourceClient._getQueue().rejectCommands(commands, new DisconnectsClientError());
                   dbgMaintenance(`[CSlots]: Rejected ${commands.length} remaining commands because ${destNode.address} has no client`);
                 }
               }
@@ -745,13 +763,24 @@ export default class RedisClusterSlots<
 
           if ('pubSub' in sourceNode) {
             const listeners = sourceNode.pubSub?.client._getQueue().removeAllPubSubListeners();
-            this.#emit(RESUBSCRIBE_LISTENERS_EVENT, listeners);
+            if (listeners) this.#resubscribe(listeners);
           }
 
           // Remove all local references to the dying shard's clients
           this.masters = this.masters.filter(master => master.address !== sourceAddress);
           this.replicas = this.replicas.filter(replica => replica.address !== sourceAddress);
           this.nodeByAddress.delete(sourceAddress);
+          this.#removedNodes.add(sourceNode);
+          // If the source terminated while we awaited, a concurrent nodeClient()
+          // may have connected a replacement. Close it now, before anything below
+          // can throw: the node is untracked, so nothing else ever would.
+          const replacement = sourceNode.client;
+          if (replacement !== undefined && replacement !== sourceClient) {
+            sourceNode.client = undefined;
+            sourceNode.connectPromise = undefined;
+            this.#reconnectionTracker.removeClient(replacement._clientId);
+            replacement.destroy();
+          }
 
           // Handle pubSubNode replacement BEFORE destroying source connections
           // This ensures subscriptions are resubscribed on a new node before the old connection is lost
@@ -785,8 +814,8 @@ export default class RedisClusterSlots<
 
           // Destroy source connections (use destroy() instead of close() since the node is being removed
           // and close() can hang if the server is not responding)
-          this.#reconnectionTracker.removeClient(sourceNode.client?._clientId);
-          sourceNode.client.destroy();
+          this.#reconnectionTracker.removeClient(sourceClient._clientId);
+          sourceClient.destroy();
           if ('pubSub' in sourceNode && sourceNode.pubSub) {
             this.#reconnectionTracker.removeClient(sourceNode.pubSub.client._clientId);
             sourceNode.pubSub.client.destroy();
@@ -795,7 +824,7 @@ export default class RedisClusterSlots<
       } catch (err: unknown) {
         dbgMaintenance(`[CSlots]: Error during SMIGRATED handling for source ${sourceAddress}: ${err}`);
         // Ensure we unpause source on error to prevent deadlock
-        sourceNode.client?._unpause();
+        sourceClient._unpause();
         if ('pubSub' in sourceNode) {
           sourceNode.pubSub?.client._unpause();
         }
@@ -955,6 +984,23 @@ export default class RedisClusterSlots<
         this.#reconnectionTracker.removeClient(client._clientId);
       })
       .on('ready', () => emit('node-ready', clientInfo))
+      .on('terminated', () => {
+        // reconnectStrategy gave up (e.g. after a socket timeout), so this client
+        // is closed for good. Drop it so the next nodeClient() call connects a
+        // fresh one, instead of failing every command for the node's slots with
+        // ClientClosedError. 'terminated' never fires on close() or QUIT, so a
+        // client still draining is left alone. Guard on identity: #discover may
+        // have swapped in a newer client for this node.
+        // Only a node's data client is handled here: for the pub/sub clients this
+        // method also builds, node.client is the data client, so this returns.
+        if (node.client !== client) return;
+        node.client = undefined;
+        this.#reconnectionTracker.removeClient(client._clientId);
+        // 'terminated' is emitted just before the socket error that rejects the
+        // pending commands with the real cause; destroy after that, or they'd
+        // get DisconnectsClientError instead.
+        queueMicrotask(() => client.destroy());
+      })
       .on('connect', () => emit('node-connect', clientInfo))
       .once('end', () => {
         this.#reconnectionTracker.removeClient(client._clientId);
@@ -963,7 +1009,7 @@ export default class RedisClusterSlots<
       .on(SMIGRATED_EVENT, this.#handleSmigrated)
       .on('__MOVED', async (allPubSubListeners: PubSubListeners) => {
         await this.rediscover(client);
-        this.#emit(RESUBSCRIBE_LISTENERS_EVENT, allPubSubListeners);
+        this.#resubscribe(allPubSubListeners);
       });
 
     return client;
@@ -996,6 +1042,11 @@ export default class RedisClusterSlots<
     // if the node is connected
     if (node.client)
       return Promise.resolve(node.client);
+    // a caller still holding a node (e.g. an in-flight scan) must not open a
+    // connection once the cluster is shut down, or once the node has left the
+    // topology: nothing would track or close it
+    if (this.#shutDown || this.#removedNodes.has(node))
+      return Promise.reject(new ClientClosedError());
     // if the node is disconnected
     const connectPromise = this.#createNodeClient(node);
     return this.#waitForNodeClient(node, node.client, connectPromise);
@@ -1323,6 +1374,7 @@ export default class RedisClusterSlots<
     this.#isOpen = false;
     this.#isReady = false;
     this.#pubSubDrainEpoch++;
+    this.#shutDown = true;
 
     for (const client of this.#clients()) {
       client.destroy();
@@ -1334,9 +1386,14 @@ export default class RedisClusterSlots<
     }
 
     this.#resetSlots();
-    this.nodeByAddress.clear();
+    this.#retireNodes();
     this.#reconnectionTracker.clear();
     this.#emit('disconnect');
+  }
+
+  #retireNodes() {
+    for (const node of this.nodeByAddress.values()) this.#removedNodes.add(node);
+    this.nodeByAddress.clear();
   }
 
   *#clients() {
@@ -1361,6 +1418,7 @@ export default class RedisClusterSlots<
     this.#isOpen = false;
     this.#isReady = false;
     this.#pubSubDrainEpoch++;
+    this.#shutDown = true;
 
     const promises = [];
     for (const client of this.#clients()) {
@@ -1373,7 +1431,7 @@ export default class RedisClusterSlots<
     }
 
     this.#resetSlots();
-    this.nodeByAddress.clear();
+    this.#retireNodes();
     this.#reconnectionTracker.clear();
 
     await Promise.allSettled(promises);

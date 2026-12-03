@@ -15,6 +15,7 @@ import { RedisSocketOptions } from './socket';
 import { StreamingCredentialsProvider } from '../authx';
 import { getFreePortNumber } from '@redis/test-utils/lib/proxy/redis-proxy';
 import { createClient } from '../../';
+import { format } from 'node:url';
 import net from 'node:net'
 
 export const SQUARE_SCRIPT = defineScript({
@@ -1384,6 +1385,26 @@ describe('Client', () => {
       (await client.clientInfo()).db,
       1
     );
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    minimumDockerVersion: [6, 2] // CLIENT INFO
+  });
+
+  testUtils.testWithClient('should select database zero from the URL over the database option', async client => {
+    const socket = client.options.socket as net.TcpSocketConnectOpts;
+    const url = format({ protocol: 'redis', hostname: socket.host ?? 'localhost', port: socket.port, pathname: '/0', slashes: true });
+    const db0 = await createClient({ url, database: 2, RESP: 2 }).connect();
+    try {
+      const initial = (await db0.clientInfo()).db;
+      await killClient(db0);
+      const reconnected = (await db0.clientInfo()).db;
+      await db0.select(2);
+      await db0.reset();
+      const reset = (await db0.clientInfo()).db;
+      assert.deepEqual({ initial, reconnected, reset }, { initial: 0, reconnected: 0, reset: 0 });
+    } finally {
+      db0.destroy();
+    }
   }, {
     ...GLOBAL.SERVERS.OPEN,
     minimumDockerVersion: [6, 2] // CLIENT INFO
