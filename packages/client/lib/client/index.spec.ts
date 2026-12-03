@@ -2355,6 +2355,43 @@ describe('Client', () => {
         server.close();
       }
     });
+
+    it('rejects a blob string reply longer than its length instead of shifting the rest onto the next reply', async () => {
+      let connections = 0,
+        corruptNextReply = false;
+      const server = net.createServer(socket => {
+        connections++;
+        socket.on('data', (chunk: Buffer) => {
+          // the length says 1 but "axx" follows: skipping 2 bytes unchecked
+          // would decode ":1\r\n" as the reply to the next command
+          socket.write(corruptNextReply ? '$1\r\naxx:1\r\n' : '+OK\r\n'.repeat(countRespCommands(chunk)));
+          corruptNextReply = false;
+        });
+      });
+      const port = await getFreePortNumber();
+      await once(server.listen(port), 'listening');
+
+      const client = createClient({
+        socket: { host: '127.0.0.1', port }
+      });
+      client.on('error', () => {});
+
+      try {
+        await client.connect();
+
+        corruptNextReply = true;
+        const first = client.get('key');
+        await once(client, 'error');
+        const second = client.get('key');
+
+        await assert.rejects(first, /Expected CRLF after length-prefixed string, got byte 120 "x"/);
+        assert.equal(await second, 'OK');
+        assert.equal(connections, 2);
+      } finally {
+        client.destroy();
+        server.close();
+      }
+    });
   });
 
   describe("socket errors during handshake", () => {

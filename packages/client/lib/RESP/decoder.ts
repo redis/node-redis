@@ -69,6 +69,7 @@ export const RESP_TYPES = {
 
 const ASCII = {
   '\r': 13,
+  '\n': 10,
   't': 116,
   '+': 43,
   '-': 45,
@@ -113,6 +114,10 @@ export const PUSH_TYPE_MAPPING = {
 };
 
 function noop() {}
+
+function crlfError(byte: number): Error {
+  return new Error(`Expected CRLF after length-prefixed string, got byte ${byte} "${String.fromCharCode(byte)}"`);
+}
 
 // this was written with performance in mind, so it's not very readable... sorry :(
 
@@ -604,16 +609,14 @@ export class Decoder {
     chunk: Buffer
   ): DecodeStep<StringResult<M>> {
     const end = this.#cursor + length;
-    if (end >= chunk.length) {
-      const slice = chunk.subarray(this.#cursor);
-      this.#cursor = chunk.length;
-      return (this.#continueDecodeStringWithLength<M>).bind(
-        this,
-        length - slice.length,
-        [slice],
-        skip,
-        type
-      );
+    // skip 2 is the \r\n that ends a blob string. Unless the string and that
+    // \r\n are all in this chunk, take the path that handles split chunks and
+    // checks the \r\n. This keeps the common case small enough for V8 to inline.
+    if (
+      end >= chunk.length ||
+      (skip === 2 && (chunk[end] !== ASCII['\r'] || chunk[end + 1] !== ASCII['\n']))
+    ) {
+      return this.#continueDecodeStringWithLength(length, [], skip, type, chunk);
     }
 
     const slice = chunk.subarray(this.#cursor, end);
@@ -645,9 +648,47 @@ export class Decoder {
     }
 
     chunks.push(chunk.subarray(this.#cursor, end));
+    const buffer = Buffer.concat(chunks),
+      string = (type === Buffer ? buffer : buffer.toString()) as StringResult<M>;
+    if (skip === 2) {
+      this.#cursor = end;
+      return this.#decodeCRLF(string, chunk);
+    }
+
     this.#cursor = end + skip;
-    const buffer = Buffer.concat(chunks);
-    return (type === Buffer ? buffer : buffer.toString()) as StringResult<M>;
+    return string;
+  }
+
+  // Without this check, a reply whose length does not match its data (a
+  // truncated reply, a broken proxy) would be decoded from the wrong offset,
+  // and its leftover bytes handed to the next command as its reply.
+  // Expects at least one byte left in the chunk.
+  #decodeCRLF<T>(value: T, chunk: Buffer): DecodeStep<T> {
+    const cursor = this.#cursor;
+    if (chunk[cursor] !== ASCII['\r']) {
+      throw crlfError(chunk[cursor]);
+    }
+
+    if (cursor + 1 === chunk.length) {
+      this.#cursor = cursor + 1;
+      return (this.#decodeLF<T>).bind(this, value);
+    }
+
+    if (chunk[cursor + 1] !== ASCII['\n']) {
+      throw crlfError(chunk[cursor + 1]);
+    }
+
+    this.#cursor = cursor + 2;
+    return value;
+  }
+
+  #decodeLF<T>(value: T, chunk: Buffer): T {
+    if (chunk[this.#cursor] !== ASCII['\n']) {
+      throw crlfError(chunk[this.#cursor]);
+    }
+
+    this.#cursor++;
+    return value;
   }
 
   #decodeBlobStringWithLength<M extends StringType>(

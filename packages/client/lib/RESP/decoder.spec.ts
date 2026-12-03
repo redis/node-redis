@@ -11,24 +11,46 @@ interface Test {
   replies?: Array<unknown>;
   errorReplies?: Array<unknown>;
   pushReplies?: Array<unknown>;
+  throws?: RegExp;
 }
 
 function test(name: string, config: Test) {
   describe(name, () => {
     it('single chunk', () => {
       const setup = setupTest(config);
-      setup.decoder.write(config.toWrite);
+      write(config, () => setup.decoder.write(config.toWrite));
       assertSpiesCalls(config, setup);
+    });
+
+    it('split in two chunks at every byte', () => {
+      for (let i = 1; i < config.toWrite.length; i++) {
+        const setup = setupTest(config);
+        write(config, () => {
+          setup.decoder.write(config.toWrite.subarray(0, i));
+          setup.decoder.write(config.toWrite.subarray(i));
+        });
+        assertSpiesCalls(config, setup);
+      }
     });
 
     it('byte by byte', () => {
       const setup = setupTest(config);
-      for (let i = 0; i < config.toWrite.length; i++) {
-        setup.decoder.write(config.toWrite.subarray(i, i + 1));
-      }
+      write(config, () => {
+        for (let i = 0; i < config.toWrite.length; i++) {
+          setup.decoder.write(config.toWrite.subarray(i, i + 1));
+        }
+      });
       assertSpiesCalls(config, setup);
     });
   })
+}
+
+function write(config: Test, fn: () => void) {
+  if (config.throws) {
+    assert.throws(fn, config.throws);
+  } else {
+    fn();
+  }
 }
 
 function setupTest(config: Test) {
@@ -335,6 +357,11 @@ describe('RESP Decoder', () => {
       toWrite: Buffer.from('$2\r\né\r\n'),
       replies: ['é']
     });
+
+    test("'\\r\\n\\r\\n'", {
+      toWrite: Buffer.from('$4\r\n\r\n\r\n\r\n'),
+      replies: ['\r\n\r\n']
+    });
   });
 
   describe('VerbatimString', () => {
@@ -519,6 +546,62 @@ describe('RESP Decoder', () => {
       },
       toWrite: Buffer.from('%1\r\n|1\r\n+a\r\n+b\r\n+key\r\n:1\r\n'),
       replies: [new Map([['key', 1]])]
+    });
+  });
+
+  // A length that does not match the data must not shift the rest of the
+  // stream onto the next reply.
+  describe('length-prefixed string not followed by CRLF', () => {
+    test('truncated BlobString followed by the next reply', {
+      toWrite: Buffer.from('$1\r\na\r\n$1\r\n$1\r\nb\r\n'),
+      replies: ['a'],
+      throws: /^Error: Expected CRLF after length-prefixed string, got byte 49 "1"$/
+    });
+
+    test('BlobString longer than its length', {
+      toWrite: Buffer.from('$1\r\nab\r\n:1\r\n'),
+      throws: /Expected CRLF/
+    });
+
+    test('BlobString followed by \\r and not \\n', {
+      toWrite: Buffer.from('$2\r\nOK\rX\r\n'),
+      throws: /^Error: Expected CRLF after length-prefixed string, got byte 88 "X"$/
+    });
+
+    test('BlobString as Buffer', {
+      typeMapping: {
+        [RESP_TYPES.BLOB_STRING]: Buffer
+      },
+      toWrite: Buffer.from('$1\r\nab\r\n'),
+      throws: /Expected CRLF/
+    });
+
+    test('VerbatimString', {
+      toWrite: Buffer.from('=5\r\ntxt:ab\r\n'),
+      throws: /Expected CRLF/
+    });
+
+    test('VerbatimString as VerbatimString', {
+      typeMapping: {
+        [RESP_TYPES.VERBATIM_STRING]: VerbatimString
+      },
+      toWrite: Buffer.from('=5\r\ntxt:ab\r\n'),
+      throws: /Expected CRLF/
+    });
+
+    test('BlobError', {
+      toWrite: Buffer.from('!1\r\nab\r\n'),
+      throws: /Expected CRLF/
+    });
+
+    test('BlobString in an Array', {
+      toWrite: Buffer.from('*2\r\n$1\r\nab\r\n:1\r\n'),
+      throws: /Expected CRLF/
+    });
+
+    test('BlobString in a Push', {
+      toWrite: Buffer.from('>2\r\n$1\r\nab\r\n:1\r\n'),
+      throws: /Expected CRLF/
     });
   });
 
