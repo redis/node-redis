@@ -69,7 +69,7 @@ describe("EnterpriseMaintenanceManager does not prevent proper options parsing",
  */
 describe("EnterpriseMaintenanceManager.parseSMigratedPush", () => {
   // Helper to create RESP-like push data with Buffer strings (matching actual decoder output)
-  function createPush(seqId: number, triplets: [string, string, string][]): any[] {
+  function createPush(seqId: number, triplets: [string, string, string][]): unknown[] {
     return [
       Buffer.from("SMIGRATED"),
       seqId,
