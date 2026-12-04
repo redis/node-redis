@@ -194,7 +194,18 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
   // `holdPings`, PING waits until releasePings(); with `failHandshake`, HELLO
   // gets an error reply. `commands` lists the command names it received, with
   // the subcommand for CLIENT.
-  async function startFakeNode({ holdHandshake = false, holdPings = false, failHandshake = false } = {}) {
+  // With `announceMovingTo`, a MOVING to that port goes out in the same write
+  // as the reply to CLIENT MAINT_NOTIFICATIONS, the last handshake command.
+  async function startFakeNode({
+    holdHandshake = false,
+    holdPings = false,
+    failHandshake = false,
+    announceMovingTo = undefined as number | undefined,
+  } = {}) {
+    const movingPush = (toPort: number) => {
+      const url = `127.0.0.1:${toPort}`;
+      return `>4\r\n$6\r\nMOVING\r\n:1\r\n:15\r\n$${url.length}\r\n${url}\r\n`;
+    };
     const commands: string[] = [];
     const sockets = new Set<Socket>();
     const held: Array<() => void> = [];
@@ -236,6 +247,9 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
             send(() => socket.write(`>3\r\n$9\r\nsubscribe\r\n$${channel.length}\r\n${channel}\r\n:1\r\n`));
           } else if (/^\d+\r\n\$4\r\nQUIT/i.test(command)) {
             send(() => socket.end("+OK\r\n"));
+          } else if (announceMovingTo !== undefined && commands.at(-1) === "CLIENT MAINT_NOTIFICATIONS") {
+            const port = announceMovingTo;
+            send(() => socket.write(`+OK\r\n${movingPush(port)}`));
           } else {
             send(() => socket.write("+OK\r\n"));
           }
@@ -250,9 +264,8 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
       commands,
       openConnections: () => sockets.size,
       sendMoving(toPort: number) {
-        const url = `127.0.0.1:${toPort}`;
         for (const socket of sockets) {
-          socket.write(`>4\r\n$6\r\nMOVING\r\n:1\r\n:15\r\n$${url.length}\r\n${url}\r\n`);
+          socket.write(movingPush(toPort));
         }
       },
       releaseHandshake() {
@@ -725,6 +738,69 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
       await first.close();
       await second.close();
       await third.close();
+    }
+  });
+
+  // The server announces a move in progress to a client that connects during it.
+  it("follows a MOVING that arrives with the last handshake reply", async () => {
+    const target = await startFakeNode();
+    const source = await startFakeNode({ announceMovingTo: target.port });
+    const client = createClient({
+      RESP: 3,
+      maintNotifications: "enabled",
+      socket: { host: "127.0.0.1", port: source.port, reconnectStrategy: false },
+    });
+    client.on("error", () => {});
+
+    try {
+      await client.connect();
+      await raceSettled(once(client, "ready"), 1000);
+      await sleep(20);
+
+      assert.equal(await raceSettled(client.ping(), 1000), "OK");
+      assert.ok(target.commands.includes("PING"));
+      assert.equal(target.openConnections(), 1);
+      assert.equal(source.openConnections(), 0);
+      assert.equal((client.options?.socket as { port?: number }).port, target.port);
+    } finally {
+      if (client.isOpen) client.destroy();
+      await source.close();
+      await target.close();
+    }
+  });
+
+  it("drops a MOVING when its connection fails during the handshake", async () => {
+    const source = await startFakeNode({ holdHandshake: true });
+    const target = await startFakeNode();
+    let targetConnections = 0;
+    target.events.on("connection", () => targetConnections++);
+    const client = createClient({
+      RESP: 3,
+      maintNotifications: "enabled",
+      socket: { host: "127.0.0.1", port: source.port, reconnectStrategy: () => 10 },
+    });
+    client.on("error", () => {});
+
+    try {
+      const firstHandshake = once(source.events, "handshake");
+      const connecting = client.connect();
+      await firstHandshake;
+      const secondHandshake = once(source.events, "handshake");
+      source.sendMoving(target.port);
+      await sleep(10);
+      source.dropConnections();
+      await secondHandshake;
+      source.releaseHandshake();
+      await raceSettled(connecting, 1000);
+      await sleep(50);
+
+      assert.equal(targetConnections, 0);
+      assert.equal(await raceSettled(client.ping(), 1000), "OK");
+      assert.ok(source.commands.includes("PING"));
+    } finally {
+      if (client.isOpen) client.destroy();
+      await source.close();
+      await target.close();
     }
   });
 

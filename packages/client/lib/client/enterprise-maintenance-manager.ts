@@ -219,11 +219,36 @@ export default class EnterpriseMaintenanceManager {
   //  5. [ACTION] Close the old connection and reconnect on the new one: the
   //     client's own handshake runs there, then the commands that waited
   //
-  // Handoffs run one at a time. A MOVING can arrive while the previous handoff's
-  // handshake runs; it must start from the connection that handshake makes ready.
-  // One queued behind a handoff whose connection failed finds the client
-  // reconnecting, and is dropped: that reconnect already goes to the new address.
+  // Handoffs run one at a time. A MOVING can arrive during a handshake: the
+  // client's first one, a reconnect's, or the previous handoff's. It must start
+  // from the connection that handshake makes ready, so it waits for `ready`.
+  // If that connection fails first, the MOVING is dropped: the next connection
+  // gets its own notification if the move still applies.
   #handoffs: Promise<void> = Promise.resolve();
+
+  // Whether the connection that delivered a push becomes ready. Call it when
+  // the push arrives.
+  #deliveringConnectionReady(): Promise<boolean> {
+    if (this.#client.isReady) return Promise.resolve(true);
+
+    return new Promise(resolve => {
+      const onReady = () => settle(true);
+      const onFailed = () => settle(false);
+      const settle = (ready: boolean) => {
+        this.#client
+          .off("ready", onReady)
+          .off("reconnecting", onFailed)
+          .off("end", onFailed)
+          .off("terminated", onFailed);
+        resolve(ready);
+      };
+      this.#client
+        .once("ready", onReady)
+        .once("reconnecting", onFailed)
+        .once("end", onFailed)
+        .once("terminated", onFailed);
+    });
+  }
 
   #onMoving = async (
     afterSeconds: number,
@@ -231,6 +256,7 @@ export default class EnterpriseMaintenanceManager {
   ): Promise<void> => {
     // 1 [EVENT] MOVING PN received
     this.#onMigrating();
+    const delivered = this.#deliveringConnectionReady();
     try {
       // The special value `none` indicates that the `MOVING` message doesn’t need
       // to contain an endpoint. Instead it contains the value `null` then. In
@@ -244,7 +270,13 @@ export default class EnterpriseMaintenanceManager {
         dbgMaintenance(`Wait for ${waitTime}ms`);
         await setTimeout(waitTime);
       }
-      const handoff = this.#handoffs.then(() => this.#handoff(url));
+      const handoff = this.#handoffs.then(async () => {
+        if (!(await delivered)) {
+          dbgMaintenance("The connection that sent MOVING failed before ready, skipping handoff");
+          return;
+        }
+        return this.#handoff(url);
+      });
       this.#handoffs = handoff.catch(() => {});
       await handoff;
     } catch (error) {
