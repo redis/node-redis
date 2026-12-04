@@ -305,4 +305,51 @@ describe('Client close', () => {
     }
   });
 
+  // The server closing the connection under a carried QUIT ends that QUIT too,
+  // and an 'end' listener may connect again before QUIT's cleanup runs.
+  it('does not tear down a reconnect started when a carried QUIT\'s connection closes', async () => {
+    const transport = new net.Socket();
+    const swapped = new net.Socket();
+    const fresh = new net.Socket();
+    const createConnection = stub(net, 'createConnection').returns(fresh);
+    createConnection.onFirstCall().returns(transport);
+    createConnection.onSecondCall().returns(swapped);
+    for (const socket of [transport, swapped, fresh]) stub(socket, 'write').returns(true);
+    const client = RedisClient.create({
+      RESP: 2, disableClientInfo: true, socket: { reconnectStrategy: false }
+    }).on('error', () => {});
+    const donor = RedisClient.create({ RESP: 2, disableClientInfo: true }).on('error', () => {});
+
+    try {
+      const connecting = client.connect();
+      transport.emit('connect');
+      await connecting;
+      const donorConnecting = donor.connect();
+      swapped.emit('connect');
+      await donorConnecting;
+
+      const quit = client.quit();
+      quit.catch(() => {});
+      await new Promise<void>(resolve => setImmediate(resolve));
+      client._insertSocket(donor._ejectSocket());
+
+      let reconnecting: Promise<unknown> | undefined;
+      client.once('end', () => {
+        reconnecting = client.connect();
+        fresh.emit('connect');
+      });
+      // the server closes the connection without replying to QUIT
+      swapped.emit('close', false);
+      await reconnecting;
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      assert.equal(client.isReady, true);
+      assert.equal(fresh.destroyed, false);
+    } finally {
+      client.destroy();
+      for (const socket of [transport, swapped, fresh]) socket.destroy();
+      createConnection.restore();
+    }
+  });
+
 });

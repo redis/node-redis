@@ -1334,7 +1334,12 @@ export default class RedisClient<
      } else if (this._self.#quitting) {
        // so the server closing the connection after QUIT isn't taken for a failure
        socket.close();
-       this._self.#quitCarried = this._self.#quitting;
+       const quitting = this._self.#quitCarried = this._self.#quitting;
+       // Once this connection ends there is nothing left for QUIT to tear down,
+       // and an 'end' listener may already have connected again.
+       socket.once('end', () => {
+         if (this._self.#quitCarried === quitting) this._self.#quitCarried = undefined;
+       });
      }
    }
 
