@@ -8,54 +8,46 @@ import {
 } from "./test-scenario.util";
 import { createClient, RedisClientOptions } from "../../..";
 import { before } from "mocha";
-import Sinon, { SinonSpy, spy, stub } from "sinon";
 import assert from "node:assert";
+import diagnostics_channel from "node:diagnostics_channel";
 
 /**
- * Creates a spy on a duplicated client method
+ * Counts the client's handoffs and connection closes, from the diagnostics channels.
  * @param client - The Redis client instance
- * @param funcName - The name of the method to spy on
- * @returns Object containing the promise that resolves with the spy and restore function
+ * @returns The counts, a promise for the first handoff, and a stop function
  */
-const spyOnTemporaryClientInstanceMethod = (
-  client: ReturnType<typeof createClient<any, any, any, any>>,
-  methodName: string
-) => {
-  const { promise, resolve } = (
-    Promise as typeof Promise & {
-      withResolvers: () => {
-        promise: Promise<{ spy: SinonSpy<any[], any>; restore: () => void }>;
-        resolve: (value: any) => void;
-      };
-    }
-  ).withResolvers();
-
-  const originalDuplicate = client.duplicate.bind(client);
-
-  const duplicateStub: Sinon.SinonStub<any[], any> = stub(
-    // Temporary clients (in the context of hitless upgrade)
-    // are created by calling the duplicate method on the client.
-    Object.getPrototypeOf(client),
-    "duplicate"
-  ).callsFake((opts) => {
-    const tmpClient = originalDuplicate(opts);
-    resolve({
-      spy: spy(tmpClient, methodName),
-      restore: duplicateStub.restore,
-    });
-
-    return tmpClient;
-  });
+const recordHandoffs = (client: { _clientId: string }) => {
+  const counts = { handoffs: 0, closed: 0 };
+  let onFirstHandoff!: () => void;
+  const handedOff = new Promise<void>((resolve) => (onFirstHandoff = resolve));
+  const onHandoff = (message: unknown) => {
+    if ((message as { clientId: string }).clientId !== client._clientId) return;
+    counts.handoffs++;
+    onFirstHandoff();
+  };
+  const onClosed = (message: unknown) => {
+    if ((message as { clientId: string }).clientId !== client._clientId) return;
+    counts.closed++;
+  };
+  diagnostics_channel.subscribe("node-redis:connection:handoff", onHandoff);
+  diagnostics_channel.subscribe("node-redis:connection:closed", onClosed);
 
   return {
-    getSpy: () => promise,
+    counts,
+    handedOff,
+    stop() {
+      diagnostics_channel.unsubscribe("node-redis:connection:handoff", onHandoff);
+      diagnostics_channel.unsubscribe("node-redis:connection:closed", onClosed);
+    },
   };
 };
 
 describe("Connection Handoff", () => {
   let clientConfig: RedisConnectionConfig;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any modules, functions, scripts and RESP
   let client: ReturnType<typeof createClient<any, any, any, any>>;
   let faultInjectorClient: FaultInjectorClient;
+  let recorder: ReturnType<typeof recordHandoffs>;
 
   before(() => {
     const envConfig = getEnvConfig();
@@ -68,6 +60,7 @@ describe("Connection Handoff", () => {
   });
 
   afterEach(async () => {
+    recorder?.stop();
     if (client && client.isOpen) {
       await client.flushAll();
       client.destroy();
@@ -113,7 +106,7 @@ describe("Connection Handoff", () => {
       it(`should establish new connection and resume traffic afterwards - ${name}`, async () => {
         client = await createTestClient(clientConfig, clientOptions);
 
-        const spyObject = spyOnTemporaryClientInstanceMethod(client, "connect");
+        recorder = recordHandoffs(client);
 
         // PART 1 Establish initial connection
         const { action_id: lowTimeoutBindAndMigrateActionId } =
@@ -126,9 +119,9 @@ describe("Connection Handoff", () => {
           lowTimeoutBindAndMigrateActionId
         );
 
-        const spyResult = await spyObject.getSpy();
+        await recorder.handedOff;
 
-        assert.strictEqual(spyResult.spy.callCount, 1);
+        assert.strictEqual(recorder.counts.handoffs, 1);
 
         // PART 2 Verify traffic resumption
         const currentTime = Date.now().toString();
@@ -136,8 +129,6 @@ describe("Connection Handoff", () => {
         const result = await client.get("key");
 
         assert.strictEqual(result, currentTime);
-
-        spyResult.restore();
       });
     }
   });
@@ -157,7 +148,7 @@ describe("Connection Handoff", () => {
   describe("Connection Cleanup", () => {
     it("should shut down old connection", async () => {
       client = await createTestClient(clientConfig);
-      const spyObject = spyOnTemporaryClientInstanceMethod(client, "destroy");
+      recorder = recordHandoffs(client);
 
       const { action_id: lowTimeoutBindAndMigrateActionId } =
         await faultInjectorClient.migrateAndBindAction({
@@ -167,11 +158,10 @@ describe("Connection Handoff", () => {
 
       await faultInjectorClient.waitForAction(lowTimeoutBindAndMigrateActionId);
 
-      const spyResult = await spyObject.getSpy();
+      await recorder.handedOff;
 
-      assert.equal(spyResult.spy.callCount, 1);
-
-      spyResult.restore();
+      // the old connection closes once, at the switch
+      assert.equal(recorder.counts.closed, 1);
     });
   });
 });

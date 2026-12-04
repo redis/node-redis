@@ -4,7 +4,7 @@ import { isIP } from "net";
 import { lookup } from "dns/promises";
 import assert from "node:assert";
 import { setTimeout } from "node:timers/promises";
-import { RedisTcpSocketOptions } from "./socket";
+import { HandoffConnection, RedisTcpSocketOptions } from "./socket";
 import diagnostics_channel from "node:diagnostics_channel";
 import { RedisArgument, DEFAULT_RESP } from "../RESP/types";
 import { publish, CHANNELS } from "./tracing";
@@ -213,39 +213,59 @@ export default class EnterpriseMaintenanceManager {
   //  time: ---1-2---3-4-5-6---------------------------
   //
   //  1. [EVENT] MOVING PN received
-  //  2. [ACTION] Pause writing ( we need to wait for new socket to connect and for all in-flight commands to complete )
-  //  3. [EVENT] New socket connected
-  //  4. [EVENT] In-flight commands completed
-  //  5. [ACTION] Destroy old socket
-  //  6. [ACTION] Resume writing -> we are going to write to the new socket from now on
+  //  2. [ACTION] Pause writing and open a connection to the new endpoint
+  //  3. [EVENT] New connection open
+  //  4. [EVENT] In-flight commands on the old connection completed
+  //  5. [ACTION] Close the old connection and reconnect on the new one: the
+  //     client's own handshake runs there, then the commands that waited
+  //
+  // Handoffs run one at a time. A MOVING can arrive while the previous handoff's
+  // handshake runs; it must start from the connection that handshake makes ready.
+  // One queued behind a handoff whose connection failed finds the client
+  // reconnecting, and is dropped: that reconnect already goes to the new address.
+  #handoffs: Promise<void> = Promise.resolve();
+
   #onMoving = async (
     afterSeconds: number,
     url: string | null,
   ): Promise<void> => {
     // 1 [EVENT] MOVING PN received
     this.#onMigrating();
+    try {
+      // The special value `none` indicates that the `MOVING` message doesn’t need
+      // to contain an endpoint. Instead it contains the value `null` then. In
+      // such a corner case, the client is expected to schedule a graceful
+      // reconnect to its currently configured endpoint after half of the grace
+      // period that was communicated by the server is over. Waiting outside the
+      // queue keeps it from delaying a later MOVING.
+      if (url === null) {
+        assert(this.#options.maintEndpointType === "none");
+        const waitTime = (afterSeconds * 1000) / 2;
+        dbgMaintenance(`Wait for ${waitTime}ms`);
+        await setTimeout(waitTime);
+      }
+      const handoff = this.#handoffs.then(() => this.#handoff(url));
+      this.#handoffs = handoff.catch(() => {});
+      await handoff;
+    } catch (error) {
+      // The client's own error handling already saw the failed connection.
+      dbgMaintenance("Handoff failed:", error);
+    } finally {
+      this.#onMigrated();
+    }
+  };
+
+  async #handoff(url: string | null): Promise<void> {
+    if (this.#hasEnded()) {
+      dbgMaintenance("Client has ended, skipping handoff");
+      return;
+    }
 
     let host: string;
     let port: number;
-
-    // The special value `none` indicates that the `MOVING` message doesn’t need
-    // to contain an endpoint. Instead it contains the value `null` then. In
-    // such a corner case, the client is expected to schedule a graceful
-    // reconnect to its currently configured endpoint after half of the grace
-    // period that was communicated by the server is over.
     if (url === null) {
-      assert(this.#options.maintEndpointType === "none");
-      const { host: h, port: p } = this.#getAddress()
-      host = h;
-      port = p;
-      const waitTime = (afterSeconds * 1000) / 2;
-      dbgMaintenance(`Wait for ${waitTime}ms`);
-      await setTimeout(waitTime);
-      if (this.#hasEnded()) {
-        dbgMaintenance("Client has ended, skipping handoff");
-        this.#onMigrated();
-        return;
-      }
+      // read now: a handoff ahead in the queue may have changed it
+      ({ host, port } = this.#getAddress());
     } else {
       const split = url.split(":");
       host = split[0];
@@ -254,95 +274,80 @@ export default class EnterpriseMaintenanceManager {
 
     // 2 [ACTION] Pause writing
     dbgMaintenance("Pausing writing of new commands to old socket");
+    const epoch = this.#client.socketEpoch;
     this.#client._pause();
 
-    dbgMaintenance("Creating new tmp client");
-    let start = performance.now();
+    dbgMaintenance(`Opening a connection to ${host}:${port}`);
+    let connection: HandoffConnection;
+    try {
+      connection = await this.#client._openHandoffConnection(host, port);
+    } catch (error) {
+      // The old connection still serves until the move, so stay on it.
+      this.#client._unpause();
+      throw error;
+    }
+    // 3 [EVENT] New connection open
 
-    // If the URL is provided, it takes precedense
-    // the options object could just be mutated
+    dbgMaintenance(`Wait for all in-flight commands to complete`);
+    // Also ends when the old connection fails: that flushes the in-flight commands.
+    await this.#commandsQueue.waitForInflightCommandsToComplete();
+    // 4 [EVENT] In-flight commands completed
+
+    if (this.#hasEnded()) return this.#abortHandoff(connection);
+    if (
+      !connection.isAlive ||
+      !this.#client.isReady ||
+      this.#client.socketEpoch !== epoch ||
+      this.#client._isConnecting
+    ) {
+      // Either the new connection failed, and the old one still serves until
+      // the move, or the client is connecting again: its old connection
+      // failed, or connect() followed a close() that is still draining.
+      dbgMaintenance("A connection failed while waiting, keeping the old one");
+      connection.destroy();
+      this.#client._unpause();
+      return;
+    }
+
+    // 5 [ACTION] Reconnect on the new connection. The client lifts the pause
+    // once its handshake is written.
+    dbgMaintenance("Handing off to the new connection");
+    this.#setAddress(host, port);
+    await this.#client._handoff(connection);
+    dbgMaintenance("Handoff done");
+    publish(CHANNELS.CONNECTION_HANDOFF, () => ({ clientId: this.#client._clientId }));
+  }
+
+  // Later duplicates and reconnects use the new endpoint.
+  #setAddress(host: string, port: number) {
     if (this.#options.url) {
       const u = new URL(this.#options.url);
       u.hostname = host;
       u.port = String(port);
       this.#options.url = u.toString();
-    } else {
-      this.#options.socket = {
-        ...this.#options.socket,
-        host,
-        port,
-      };
     }
-    const tmpClient = this.#client.duplicate();
-    tmpClient.on("error", (error: unknown) => {
-      //We dont know how to handle tmp client errors
-      dbgMaintenance(`[ERR]`, error);
-    });
-    dbgMaintenance(
-      `Tmp client created in ${(performance.now() - start).toFixed(2)}ms`,
-    );
-    dbgMaintenance(
-      `Set timeout for tmp client to ${this.#options.maintRelaxedSocketTimeout}`,
-    );
-    tmpClient._maintenanceUpdate({
-      relaxedCommandTimeout: this.#options.maintRelaxedCommandTimeout,
-      relaxedSocketTimeout: this.#options.maintRelaxedSocketTimeout,
-    });
-    dbgMaintenance(`Connecting tmp client: ${host}:${port}`);
-    start = performance.now();
-    await tmpClient.connect();
-    dbgMaintenance(
-      `Connected to tmp client in ${(performance.now() - start).toFixed(2)}ms`,
-    );
-    // 3 [EVENT] New socket connected
-    if (this.#hasEnded()) return this.#abortHandoff(tmpClient);
-
-    dbgMaintenance(`Wait for all in-flight commands to complete`);
-    await this.#commandsQueue.waitForInflightCommandsToComplete();
-    dbgMaintenance(`In-flight commands completed`);
-    // 4 [EVENT] In-flight commands completed
-    if (this.#hasEnded()) return this.#abortHandoff(tmpClient);
-    if (!tmpClient.isReady) {
-      // The new connection gave up, or dropped and is still reconnecting, while
-      // we waited. The old one still serves until the move, and keeps a pending
-      // close()/QUIT's drain, so stay on it.
-      dbgMaintenance("New connection is not ready, keeping the old socket");
-      tmpClient.destroy();
-      this.#client._unpause();
-      this.#onMigrated();
-      return;
-    }
-
-    dbgMaintenance("Swap client sockets...");
-    const oldSocket = this.#client._ejectSocket();
-    const newSocket = tmpClient._ejectSocket();
-    this.#client._insertSocket(newSocket);
-    tmpClient._insertSocket(oldSocket);
-    tmpClient.destroy();
-    dbgMaintenance("Swap client sockets done.");
-    // 5 + 6
-    dbgMaintenance("Resume writing");
-    this.#client._unpause();
-    this.#onMigrated();
-    publish(CHANNELS.CONNECTION_HANDOFF, () => ({ clientId: this.#client._clientId }));
-  };
+    this.#options.socket = {
+      ...this.#options.socket,
+      host,
+      port,
+    };
+  }
 
   // Destroyed, or its reconnectStrategy gave up, while the handoff awaited. A
   // client still draining after close() or QUIT has not ended: the handoff goes
-  // ahead and the drain carries over to the new socket.
+  // ahead and the drain carries over to the new connection.
   #hasEnded() {
     return !this.#client.isOpen && !this.#client._isClosing;
   }
 
-  // Swapping the new socket into an ended client would reopen it, with a
-  // connection nothing would close. Nothing will write what is still queued
-  // either (writing was paused for the handoff), so reject it.
-  #abortHandoff(tmpClient: RedisType) {
-    dbgMaintenance("Client has ended, dropping the handoff socket");
-    tmpClient.destroy();
+  // Handing off would reopen an ended client, with a connection nothing would
+  // close. Nothing will write what is still queued either (writing was paused
+  // for the handoff), so reject it.
+  #abortHandoff(connection: HandoffConnection) {
+    dbgMaintenance("Client has ended, dropping the handoff connection");
+    connection.destroy();
     this.#commandsQueue.flushAll(new ClientClosedError());
     this.#client._unpause();
-    this.#onMigrated();
   }
 
   #onMigrating = () => {

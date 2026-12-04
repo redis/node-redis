@@ -808,15 +808,14 @@ describe('Client', () => {
       );
     }, GLOBAL.SERVERS.OPEN);
 
-    testUtils.testWithClient('WatchError when the socket is swapped after WATCH', async client => {
+    testUtils.testWithClient('WatchError when a handoff moves the client after WATCH', async client => {
       await client.watch('key');
 
-      // Same socket swap as the maintenance handoff in EnterpriseMaintenanceManager.
-      const duplicate = await client.duplicate().connect();
-      const oldSocket = client._ejectSocket();
-      client._insertSocket(duplicate._ejectSocket());
-      duplicate._insertSocket(oldSocket);
-      duplicate.destroy();
+      // Same move as the maintenance handoff in EnterpriseMaintenanceManager.
+      const { host, port } = client.options!.socket as { host?: string, port: number };
+      client._pause();
+      const connection = await client._openHandoffConnection(host ?? 'localhost', port);
+      await client._handoff(connection);
 
       await assert.rejects(
         client.multi()
