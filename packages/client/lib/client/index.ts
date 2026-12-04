@@ -643,11 +643,12 @@ export default class RedisClient<
   #credentialsSubscription: Disposable | null = null;
   // resolves a close() still waiting for the queue to drain
   #pendingClose?: () => void;
-  // a QUIT was sent and its reply is still pending
-  #quitting = false;
-  // a maintenance handoff swapped a socket in under that pending QUIT, which
-  // must tear it down; destroy() ends that ownership
-  #quitCarried = false;
+  // the QUIT whose reply is still pending. Each QUIT has its own token, so an
+  // older one that destroy() ended cannot clear a newer one's state.
+  #quitting?: object;
+  // the pending QUIT a maintenance handoff swapped a socket in under, which
+  // that QUIT must tear down; destroy() ends that ownership
+  #quitCarried?: object;
   // Flag used to pause writing to the socket during maintenance windows.
   // When true, prevents new commands from being written while waiting for:
   // 1. New socket to be ready after maintenance redirect
@@ -741,7 +742,7 @@ export default class RedisClient<
    * close() or QUIT is still waiting for pending commands to drain.
    */
   get _isClosing(): boolean {
-    return this._self.#pendingClose !== undefined || this._self.#quitting;
+    return this._self.#pendingClose !== undefined || this._self.#quitting !== undefined;
   }
 
   get isOpen(): boolean {
@@ -1333,7 +1334,7 @@ export default class RedisClient<
      } else if (this._self.#quitting) {
        // so the server closing the connection after QUIT isn't taken for a failure
        socket.close();
-       this._self.#quitCarried = true;
+       this._self.#quitCarried = this._self.#quitting;
      }
    }
 
@@ -2409,19 +2410,20 @@ export default class RedisClient<
     return socket.quit(async () => {
       clearTimeout(this._self.#pingTimer);
       const quitPromise = this._self.#queue.addCommand<string>(['QUIT']);
-      this._self.#quitting = true;
+      const quitting = {};
+      this._self.#quitting = quitting;
       this._self.#maybeScheduleWrite();
       this._self.#unregisterFromMetrics();
       try {
         return await quitPromise;
       } finally {
-        this._self.#quitting = false;
+        if (this._self.#quitting === quitting) this._self.#quitting = undefined;
         // socket.quit() tears down only the socket it started on; a maintenance
         // handoff may have swapped in another while QUIT was pending. Leave it
         // alone if destroy() ended the QUIT first: by now the caller may have
         // connected again.
-        if (this._self.#quitCarried) {
-          this._self.#quitCarried = false;
+        if (this._self.#quitCarried === quitting) {
+          this._self.#quitCarried = undefined;
           this._self.#socket.destroySocket();
         }
       }
@@ -2503,7 +2505,7 @@ export default class RedisClient<
    */
   destroy() {
     clearTimeout(this._self.#pingTimer);
-    this._self.#quitCarried = false;
+    this._self.#quitCarried = undefined;
     this._self.#queue.flushAll(new DisconnectsClientError());
     this._self.#socket.destroy();
     // Only flush the client-side cache if this client ever connected. A client

@@ -268,4 +268,41 @@ describe('Client close', () => {
     }
   });
 
+  // destroy() rejects a pending QUIT, but its cleanup runs a tick later. A
+  // QUIT the caller has started on a new connection by then is still draining.
+  it('keeps a newer QUIT draining when an older one destroy() ended finishes', async () => {
+    const transport = new net.Socket();
+    const fresh = new net.Socket();
+    const createConnection = stub(net, 'createConnection').returns(fresh);
+    createConnection.onFirstCall().returns(transport);
+    for (const socket of [transport, fresh]) stub(socket, 'write').returns(true);
+    const client = RedisClient.create({
+      RESP: 2, disableClientInfo: true, socket: { reconnectStrategy: false }
+    }).on('error', () => {});
+
+    try {
+      const connecting = client.connect();
+      transport.emit('connect');
+      await connecting;
+
+      const first = client.quit();
+      first.catch(() => {});
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      client.destroy();
+      const reconnecting = client.connect();
+      const second = client.quit();
+      second.catch(() => {});
+      fresh.emit('connect');
+      await reconnecting;
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      assert.equal(client._isClosing, true, 'the second QUIT is still draining');
+    } finally {
+      client.destroy();
+      for (const socket of [transport, fresh]) socket.destroy();
+      createConnection.restore();
+    }
+  });
+
 });
