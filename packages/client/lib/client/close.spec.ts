@@ -4,6 +4,18 @@ import { stub } from 'sinon';
 import RedisClient from '.';
 import { ClientClosedError } from '../errors';
 
+// What a MOVING handoff does to a client that QUIT is closing: writes are paused,
+// so QUIT is still queued when the client moves to `moved`.
+async function handOffUnderQuit(client: ReturnType<typeof RedisClient.create>, moved: net.Socket) {
+  client._pause();
+  const quit = client.quit();
+  quit.catch(() => {});
+  const opening = client._openHandoffConnection('localhost', 6379);
+  moved.emit('connect');
+  client._handoff(await opening).catch(() => {});
+  await new Promise<void>(resolve => setImmediate(resolve));
+}
+
 describe('Client close', () => {
   it('still drains queued commands after the connection is ready', async () => {
     const transport = new net.Socket();
@@ -223,35 +235,27 @@ describe('Client close', () => {
     });
   }
 
-  // A handoff can swap a socket in under a pending QUIT, which QUIT then tears
-  // down. If destroy() ended the QUIT first, that teardown must not reach a
-  // connection the caller has since started.
-  it('does not tear down a reconnect after destroy() ends a QUIT carried across a socket swap', async () => {
+  // A handoff moves the client to a new connection under a pending QUIT. If
+  // destroy() ends the QUIT, its teardown must not reach a connection the
+  // caller has since started.
+  it('does not tear down a reconnect after destroy() ends a QUIT carried across a handoff', async () => {
     const transport = new net.Socket();
-    const swapped = new net.Socket();
+    const moved = new net.Socket();
     const fresh = new net.Socket();
     const createConnection = stub(net, 'createConnection').returns(fresh);
     createConnection.onFirstCall().returns(transport);
-    createConnection.onSecondCall().returns(swapped);
-    for (const socket of [transport, swapped, fresh]) stub(socket, 'write').returns(true);
+    createConnection.onSecondCall().returns(moved);
+    for (const socket of [transport, moved, fresh]) stub(socket, 'write').returns(true);
     const client = RedisClient.create({
       RESP: 2, disableClientInfo: true, socket: { reconnectStrategy: false }
     }).on('error', () => {});
-    const donor = RedisClient.create({ RESP: 2, disableClientInfo: true }).on('error', () => {});
 
     try {
       const connecting = client.connect();
       transport.emit('connect');
       await connecting;
-      const donorConnecting = donor.connect();
-      swapped.emit('connect');
-      await donorConnecting;
 
-      const quit = client.quit();
-      quit.catch(() => {});
-      await new Promise<void>(resolve => setImmediate(resolve));
-      // what the handoff does: the QUIT is still pending when the socket swaps
-      client._insertSocket(donor._ejectSocket());
+      await handOffUnderQuit(client, moved);
 
       client.destroy();
       const reconnecting = client.connect();
@@ -263,7 +267,7 @@ describe('Client close', () => {
       assert.equal(fresh.destroyed, false);
     } finally {
       client.destroy();
-      for (const socket of [transport, swapped, fresh]) socket.destroy();
+      for (const socket of [transport, moved, fresh]) socket.destroy();
       createConnection.restore();
     }
   });
@@ -309,29 +313,22 @@ describe('Client close', () => {
   // and an 'end' listener may connect again before QUIT's cleanup runs.
   it('does not tear down a reconnect started when a carried QUIT\'s connection closes', async () => {
     const transport = new net.Socket();
-    const swapped = new net.Socket();
+    const moved = new net.Socket();
     const fresh = new net.Socket();
     const createConnection = stub(net, 'createConnection').returns(fresh);
     createConnection.onFirstCall().returns(transport);
-    createConnection.onSecondCall().returns(swapped);
-    for (const socket of [transport, swapped, fresh]) stub(socket, 'write').returns(true);
+    createConnection.onSecondCall().returns(moved);
+    for (const socket of [transport, moved, fresh]) stub(socket, 'write').returns(true);
     const client = RedisClient.create({
       RESP: 2, disableClientInfo: true, socket: { reconnectStrategy: false }
     }).on('error', () => {});
-    const donor = RedisClient.create({ RESP: 2, disableClientInfo: true }).on('error', () => {});
 
     try {
       const connecting = client.connect();
       transport.emit('connect');
       await connecting;
-      const donorConnecting = donor.connect();
-      swapped.emit('connect');
-      await donorConnecting;
 
-      const quit = client.quit();
-      quit.catch(() => {});
-      await new Promise<void>(resolve => setImmediate(resolve));
-      client._insertSocket(donor._ejectSocket());
+      await handOffUnderQuit(client, moved);
 
       let reconnecting: Promise<unknown> | undefined;
       client.once('end', () => {
@@ -339,7 +336,7 @@ describe('Client close', () => {
         fresh.emit('connect');
       });
       // the server closes the connection without replying to QUIT
-      swapped.emit('close', false);
+      moved.emit('close', false);
       await reconnecting;
       await new Promise<void>(resolve => setImmediate(resolve));
 
@@ -347,7 +344,7 @@ describe('Client close', () => {
       assert.equal(fresh.destroyed, false);
     } finally {
       client.destroy();
-      for (const socket of [transport, swapped, fresh]) socket.destroy();
+      for (const socket of [transport, moved, fresh]) socket.destroy();
       createConnection.restore();
     }
   });

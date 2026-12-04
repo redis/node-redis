@@ -60,13 +60,63 @@ export type RedisSocketOptions = RedisTcpSocketOptions | RedisIpcOptions;
 
 export type RedisSocketInitiator = () => void | Promise<unknown>;
 
+type SocketFactory = {
+  create(): net.Socket | tls.TLSSocket;
+  event: string;
+};
+
+/**
+ * @internal
+ * A connection to a new endpoint, opened for a maintenance handoff. It carries
+ * no traffic until {@link RedisSocket.handoff} takes it over.
+ */
+export interface HandoffConnection {
+  readonly isAlive: boolean;
+  destroy(): void;
+}
+
+class PendingConnection implements HandoffConnection {
+  #closed = false;
+  readonly #onClose = () => { this.#closed = true; };
+  // An error before the handoff only means this connection goes unused.
+  readonly #onError = () => {};
+
+  constructor(
+    readonly socket: net.Socket | tls.TLSSocket,
+    readonly factory: SocketFactory,
+    readonly options: RedisSocketOptions,
+    readonly startTime: number
+  ) {
+    socket.on('error', this.#onError).once('close', this.#onClose);
+  }
+
+  get isAlive() {
+    return !this.#closed && !this.socket.destroyed && this.socket.writable;
+  }
+
+  release() {
+    this.socket.off('error', this.#onError).off('close', this.#onClose);
+    return this.socket;
+  }
+
+  destroy() {
+    this.socket.destroy();
+  }
+}
+
+// The listeners #attachSocket adds to a net socket.
+const SOCKET_EVENTS = ['error', 'close', 'timeout', 'drain', 'data'] as const;
+
 export default class RedisSocket extends EventEmitter {
   readonly #initiator;
   readonly #connectTimeout;
   readonly #reconnectStrategy;
-  readonly #socketFactory;
   readonly #socketTimeout;
   readonly #clientId: string;
+
+  // A handoff replaces both, so later reconnects go to the new endpoint.
+  #options?: RedisSocketOptions;
+  #socketFactory: SocketFactory;
 
   #maintenanceTimeout: number | undefined;
 
@@ -85,6 +135,16 @@ export default class RedisSocket extends EventEmitter {
   }
 
   #isSocketUnrefed = false;
+
+  // #connect loops still running
+  #connecting = 0;
+
+  /**
+   * @internal
+   */
+  get isConnecting() {
+    return this.#connecting > 0;
+  }
 
   #socketEpoch = 0;
 
@@ -113,6 +173,7 @@ export default class RedisSocket extends EventEmitter {
     this.#initiator = initiator;
     this.#connectTimeout = options?.connectTimeout ?? 5000;
     this.#reconnectStrategy = this.#createReconnectStrategy(options);
+    this.#options = options;
     this.#socketFactory = this.#createSocketFactory(options);
     this.#socketTimeout = options?.socketTimeout;
     this.#clientId = clientId;
@@ -144,7 +205,7 @@ export default class RedisSocket extends EventEmitter {
     return (retries, cause) => ({ retryIn: this.defaultReconnectStrategy(retries, cause) });
   }
 
-  #createSocketFactory(options?: RedisSocketOptions) {
+  #createSocketFactory(options?: RedisSocketOptions): SocketFactory {
     // TLS
     if (options?.tls === true) {
       const withDefaults: tls.ConnectionOptions = {
@@ -252,12 +313,29 @@ export default class RedisSocket extends EventEmitter {
     return this.#connect();
   }
 
-  async #connect(retries = 0): Promise<void> {
+  // `handoff` is an already open connection for the first attempt to use.
+  async #connect(retries = 0, handoff?: PendingConnection): Promise<void> {
+    this.#connecting++;
+    try {
+      await this.#connectLoop(retries, handoff);
+    } finally {
+      this.#connecting--;
+    }
+  }
+
+  async #connectLoop(retries: number, handoff?: PendingConnection): Promise<void> {
     do {
       try {
-        const connectStartTime = performance.now();
+        const connectStartTime = handoff?.startTime ?? performance.now();
         const teardownEpoch = this.#teardownEpoch;
-        const socket = await this.#createSocket();
+        let socket: net.Socket | tls.TLSSocket;
+        if (handoff) {
+          socket = handoff.release();
+          this.#attachSocket(socket);
+          handoff = undefined;
+        } else {
+          socket = await this.#createSocket();
+        }
         // destroySocket() cannot reach a pending socket, so drop it here. A close() that is
         // still draining has not torn down yet, so its socket may connect and drain.
         if (this.#teardownEpoch !== teardownEpoch) {
@@ -371,7 +449,13 @@ export default class RedisSocket extends EventEmitter {
   }
 
   async #createSocket(): Promise<net.Socket | tls.TLSSocket> {
-    const socket = this.#socketFactory.create();
+    const socket = await this.#openSocket(this.#socketFactory);
+    this.#attachSocket(socket);
+    return socket;
+  }
+
+  async #openSocket(factory: SocketFactory): Promise<net.Socket | tls.TLSSocket> {
+    const socket = factory.create();
 
     let onTimeout;
     if (this.#connectTimeout !== undefined) {
@@ -384,12 +468,16 @@ export default class RedisSocket extends EventEmitter {
       socket.unref();
     }
 
-    await once(socket, this.#socketFactory.event);
+    await once(socket, factory.event);
 
     if (onTimeout) {
       socket.removeListener('timeout', onTimeout);
     }
 
+    return socket;
+  }
+
+  #attachSocket(socket: net.Socket | tls.TLSSocket) {
     if (this.#socketTimeout) {
       socket.once('timeout', () => {
         const error = this.#maintenanceTimeout
@@ -397,7 +485,7 @@ export default class RedisSocket extends EventEmitter {
           : new SocketTimeoutError(this.#socketTimeout!)
         socket.destroy(error);
       });
-      socket.setTimeout(this.#socketTimeout);
+      socket.setTimeout(this.#maintenanceTimeout ?? this.#socketTimeout);
     }
 
     socket
@@ -408,8 +496,86 @@ export default class RedisSocket extends EventEmitter {
       })
       .on('drain', () => this.emit('drain'))
       .on('data', data => this.emit('data', data));
+  }
 
-    return socket;
+  /**
+   * @internal
+   * Opens a connection to `host:port` for {@link handoff}, with the same socket
+   * options. It does not run the initiator.
+   */
+  async openHandoff(host: string, port: number): Promise<HandoffConnection> {
+    const options = { ...this.#options, host, port } as RedisSocketOptions;
+    const factory = this.#createSocketFactory(options);
+    const startTime = performance.now();
+    const socket = await this.#openSocket(factory);
+    return new PendingConnection(socket, factory, options, startTime);
+  }
+
+  /**
+   * @internal
+   * Closes the current connection and reconnects on `connection`, as a reconnect
+   * would: the initiator runs on it, then `ready` is emitted. Later reconnects go
+   * to its endpoint. Resolves when the first attempt is ready and rejects when it
+   * fails; the reconnect strategy then decides about more attempts.
+   */
+  handoff(connection: HandoffConnection): Promise<void> {
+    if (!(connection instanceof PendingConnection)) {
+      throw new TypeError('Not a connection from openHandoff()');
+    }
+
+    const teardownEpoch = this.#teardownEpoch;
+    const wasReady = this.#isReady;
+    const old = this.#socket;
+    this.#isReady = false;
+    this.#socket = undefined;
+    if (old) {
+      // Also drops Node's own listeners for these events; harmless, as it is
+      // destroyed right away.
+      for (const event of SOCKET_EVENTS) old.removeAllListeners(event);
+      old.on('error', () => {});
+      old.destroy();
+      publish(CHANNELS.CONNECTION_CLOSED, () => ({ clientId: this.#clientId, reason: 'application_close', wasConnected: wasReady }));
+    }
+
+    this.#options = connection.options;
+    this.#socketFactory = connection.factory;
+    // ref()/unref() may have been called after the connection opened.
+    if (this.#isSocketUnrefed) {
+      connection.socket.unref();
+    } else {
+      connection.socket.ref();
+    }
+
+    // Set when the attempt is already ended: by the reconnect strategy, or by a
+    // failed socket (#onSocketError emits `end` for a closing client).
+    let ended = false;
+    const onEnded = () => { ended = true; };
+    this.once('terminated', onEnded).once('end', onEnded);
+
+    return new Promise<void>((resolve, reject) => {
+      const settle = (err?: Error) => {
+        this.off('ready', onReady);
+        this.off('error', onError);
+        if (err) reject(err); else resolve();
+      };
+      const onReady = () => settle();
+      const onError = (err: Error) => settle(err);
+      this.once('ready', onReady).once('error', onError);
+
+      this.#connect(0, connection).catch(err => {
+        // A client that close() or QUIT is draining does not retry, so a handshake
+        // that failed on a live socket would leave it open forever: end it as
+        // #onSocketError does, unless something else already did.
+        if (!this.#isOpen && !ended && this.#teardownEpoch === teardownEpoch) {
+          this.#emitError(err);
+          this.destroySocket();
+        }
+        settle(err);
+      }).finally(() => {
+        this.off('terminated', onEnded);
+        this.off('end', onEnded);
+      });
+    });
   }
 
   #onSocketError(err: Error): void {

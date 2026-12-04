@@ -1,11 +1,11 @@
 import COMMANDS from '../commands';
-import RedisSocket, { RedisSocketOptions } from './socket';
+import RedisSocket, { HandoffConnection, RedisSocketOptions } from './socket';
 import { BasicAuth, CredentialsError, CredentialsProvider, StreamingCredentialsProvider, UnableToObtainNewCredentialsError, Disposable } from '../authx';
 import RedisCommandsQueue, { CommandOptions } from './commands-queue';
 import { WrapperSafeEmitter } from '../wrapper-safe-emitter';
 import { attachConfig, functionArgumentsPrefix, getTransformReply, scriptArgumentsPrefix } from '../commander';
 import { defaultCommandMetadata, isCacheable, isTrackable } from '../command-metadata';
-import { AbortError, ClientClosedError, ClientOfflineError, ClientSideCacheCommandError, ClientSideCacheMarkError, DisconnectsClientError, ErrorReply, WatchError } from '../errors';
+import { AbortError, ClientClosedError, ClientOfflineError, ClientSideCacheCommandError, ClientSideCacheMarkError, DisconnectsClientError, ErrorReply, SocketClosedUnexpectedlyError, WatchError } from '../errors';
 import { URL } from 'node:url';
 import { TcpSocketConnectOpts } from 'node:net';
 import { PUBSUB_TYPE, PubSubType, PubSubListener, PubSubTypeListeners, ChannelListeners } from './pub-sub';
@@ -646,13 +646,9 @@ export default class RedisClient<
   // the QUIT whose reply is still pending. Each QUIT has its own token, so an
   // older one that destroy() ended cannot clear a newer one's state.
   #quitting?: object;
-  // the pending QUIT a maintenance handoff swapped a socket in under, which
-  // that QUIT must tear down; destroy() ends that ownership
-  #quitCarried?: object;
-  // Flag used to pause writing to the socket during maintenance windows.
-  // When true, prevents new commands from being written while waiting for:
-  // 1. New socket to be ready after maintenance redirect
-  // 2. In-flight commands on the old socket to complete
+  // A maintenance handoff stops writes while the old connection answers its
+  // in-flight commands. Cleared when a handshake writes, on `ready`, or when the
+  // connection fails.
   #paused = false;
   #clientIdentity: ClientIdentity;
   #registered = false;
@@ -759,6 +755,13 @@ export default class RedisClient<
 
   get socketEpoch() {
     return this._self.#socket.socketEpoch;
+  }
+
+  /**
+   * @internal
+   */
+  get _isConnecting(): boolean {
+    return this._self.#socket.isConnecting;
   }
 
   get isWatching() {
@@ -1108,15 +1111,11 @@ export default class RedisClient<
       errors?.forEach(err => this.emit('error', err));
     })
     .on('error', err => {
+      // A maintenance handoff pauses writes only while the old connection is
+      // healthy; once it fails, the reconnect's handshake must get through.
+      this.#paused = false;
       this.emit('error', err);
-      this.#clientSideCache?.onError();
-      // Session state died with the socket. Cleared HERE (not on re-ready): a hImportSet
-      // issued between disconnect and re-ready would otherwise see a live-looking entry,
-      // skip the PREPARE injection, and replay bare onto the new socket's empty session.
-      this.#preparedFieldsets.clear();
-      if (this.#watchEpoch !== undefined) {
-        this.#dirtyWatch ??= 'Client reconnected after WATCH';
-      }
+      this.#onSessionLost();
       if (this.#socket.isOpen && !this.#options.disableOfflineQueue) {
         this.#queue.flushWaitingForReply(err);
       } else {
@@ -1125,6 +1124,7 @@ export default class RedisClient<
     })
     .on('connect', () => this.emit('connect'))
     .on('ready', () => {
+      this.#paused = false;
       this.emit('ready');
       this.#setPingTimer();
       this.#maybeScheduleWrite();
@@ -1137,6 +1137,18 @@ export default class RedisClient<
       this.#queue.clearDeadlinesIfEmpty();
       this.emit('end');
     });
+  }
+
+  // The server session is gone: a reconnect or a handoff gives the client a new one.
+  #onSessionLost() {
+    this.#clientSideCache?.onError();
+    // Cleared HERE (not on re-ready): a hImportSet issued between disconnect and
+    // re-ready would otherwise see a live-looking entry, skip the PREPARE injection,
+    // and replay bare onto the new session.
+    this.#preparedFieldsets.clear();
+    if (this.#watchEpoch !== undefined) {
+      this.#dirtyWatch ??= 'Client reconnected after WATCH';
+    }
   }
 
   #initiateSocket(clientId: string): RedisSocket {
@@ -1170,6 +1182,9 @@ export default class RedisClient<
       promises.push(...(await this.#handshake(chainId, true)));
 
       if (promises.length) {
+        // Lifted only now: a write scheduled before a handoff must not reach the new
+        // connection ahead of the handshake.
+        this.#paused = false;
         this.#write();
         return Promise.all(promises);
       }
@@ -1187,7 +1202,8 @@ export default class RedisClient<
   #pingTimer?: NodeJS.Timeout;
 
   #setPingTimer(): void {
-    if (!this.#options.pingInterval || !this.#socket.isReady) return;
+    // not while closing: close() cleared the timer, and a handoff may be ready later
+    if (!this.#options.pingInterval || !this.#socket.isReady || !this.#socket.isOpen) return;
     clearTimeout(this.#pingTimer);
 
     this.#pingTimer = setTimeout(() => {
@@ -1303,44 +1319,27 @@ export default class RedisClient<
 
   /**
    * @internal
+   * Opens a connection to `host:port` for {@link _handoff}.
    */
-   _ejectSocket(): RedisSocket {
-     const socket = this._self.#socket;
-     // @ts-expect-error null assignment is intentional during eject
-     this._self.#socket = null;
-     socket.removeAllListeners();
-     return socket;
+   _openHandoffConnection(host: string, port: number): Promise<HandoffConnection> {
+     return this._self.#socket.openHandoff(host, port);
    }
 
    /**
     * @internal
+    * Moves the client to `connection` as a reconnect would, keeping the queued
+    * commands. Call it with writes paused and no command in flight. See
+    * {@link RedisSocket.handoff} for when the promise settles.
     */
-   _insertSocket(socket: RedisSocket) {
-     if(this._self.#socket) {
-      this._self._ejectSocket().destroy();
-     }
-     // A swapped-in socket carries a fresh server session with no other observable signal
-     // on this client — the explicit wipe is the only fieldset-invalidation mechanism here.
-     this._self.#preparedFieldsets.clear();
-     if (this._self.#watchEpoch !== undefined) {
-       this._self.#dirtyWatch ??= 'Client reconnected after WATCH';
-     }
-     this._self.#socket = socket;
-     this._self.#attachListeners(this._self.#socket);
-     // a close() or QUIT still draining carries over to the new socket
-     if (this._self.#pendingCloses.size) {
-       socket.close();
-       this._self.#closeWhenDrained([...this._self.#pendingCloses]);
-     } else if (this._self.#quitting) {
-       // so the server closing the connection after QUIT isn't taken for a failure
-       socket.close();
-       const quitting = this._self.#quitCarried = this._self.#quitting;
-       // Once this connection ends there is nothing left for QUIT to tear down,
-       // and an 'end' listener may already have connected again.
-       socket.once('end', () => {
-         if (this._self.#quitCarried === quitting) this._self.#quitCarried = undefined;
-       });
-     }
+   _handoff(connection: HandoffConnection): Promise<void> {
+     const self = this._self;
+     self.#onSessionLost();
+     // Nothing is in flight, so this rejects no reply. It resets the decoder and the
+     // pub/sub state for the new session (the handshake subscribes again), and rejects
+     // the rest of a transaction that was cut off mid-write: its MULTI went to the old
+     // connection.
+     self.#queue.flushWaitingForReply(new SocketClosedUnexpectedlyError());
+     return self.#socket.handoff(connection);
    }
 
    /**
@@ -2423,14 +2422,6 @@ export default class RedisClient<
         return await quitPromise;
       } finally {
         if (this._self.#quitting === quitting) this._self.#quitting = undefined;
-        // socket.quit() tears down only the socket it started on; a maintenance
-        // handoff may have swapped in another while QUIT was pending. Leave it
-        // alone if destroy() ended the QUIT first: by now the caller may have
-        // connected again.
-        if (this._self.#quitCarried === quitting) {
-          this._self.#quitCarried = undefined;
-          this._self.#socket.destroySocket();
-        }
       }
     });
   }
@@ -2463,10 +2454,8 @@ export default class RedisClient<
     });
   }
 
-  // Finishes the given close() calls once the queue drains on the current
-  // socket. A maintenance handoff that swaps the socket calls this again for the
-  // new one with every close() still pending: ejecting the old socket removes
-  // these listeners with all the others.
+  // Finishes the given close() calls once the queue drains. A maintenance handoff
+  // keeps the same RedisSocket, so the drain carries over to the new connection.
   #closeWhenDrained(resolvers: Array<() => void>) {
     // Settle only the closes this drain belongs to. destroySocket() runs 'end'
     // listeners before finish(), and one that reconnects and calls close() again
@@ -2511,7 +2500,6 @@ export default class RedisClient<
    */
   destroy() {
     clearTimeout(this._self.#pingTimer);
-    this._self.#quitCarried = undefined;
     this._self.#queue.flushAll(new DisconnectsClientError());
     this._self.#socket.destroy();
     // Only flush the client-side cache if this client ever connected. A client
