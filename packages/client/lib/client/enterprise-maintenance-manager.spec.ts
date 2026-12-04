@@ -431,4 +431,56 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
       }
     });
   }
+  for (const drain of [undefined, "close", "QUIT"] as const) {
+    it(`keeps the old connection when the new one is still reconnecting at the swap${drain ? `, and finishes ${drain}` : ""}`, async () => {
+      // the source holds a PING so the handoff waits on an in-flight reply
+      const source = await startFakeNode({ holdPings: true });
+      // the target holds every handshake, so after a drop its reconnect stays
+      // open but never becomes ready
+      const target = await startFakeNode({ holdHandshake: true });
+      const client = createClient({
+        RESP: 3,
+        maintNotifications: "enabled",
+        socket: { host: "127.0.0.1", port: source.port, reconnectStrategy: 0 },
+      });
+      client.on("error", () => {});
+
+      try {
+        await client.connect();
+        const pingHeld = once(source.events, "ping");
+        const ping = client.ping();
+        await pingHeld;
+
+        const firstHandshake = once(target.events, "handshake");
+        source.sendMoving(target.port);
+        await firstHandshake;
+        target.releaseHandshake();
+        await sleep(50);
+        // drop the new connection once it is up; it reconnects at once and its
+        // second handshake is held, so it is open but not ready
+        const reconnectHandshake = once(target.events, "handshake");
+        target.dropConnections();
+        await reconnectHandshake;
+
+        const queued = client.ping();
+        const drained = drain === undefined ? Promise.resolve() : drain === "close" ? client.close() : client.quit();
+        source.releasePings();
+
+        assert.equal(await raceSettled(ping, 1000), "OK");
+        assert.equal(await raceSettled(queued, 1000), "OK");
+        await raceSettled(drained, 1000);
+        if (drain === undefined) {
+          // still usable on the old connection
+          assert.equal(client.isOpen, true);
+          assert.equal(await raceSettled(client.ping(), 1000), "OK");
+        } else {
+          assert.equal(client.isOpen, false);
+        }
+      } finally {
+        if (client.isOpen) client.destroy();
+        await source.close();
+        await target.close();
+      }
+    });
+  }
 });

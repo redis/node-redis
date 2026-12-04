@@ -302,10 +302,11 @@ export default class EnterpriseMaintenanceManager {
     dbgMaintenance(`In-flight commands completed`);
     // 4 [EVENT] In-flight commands completed
     if (this.#hasEnded()) return this.#abortHandoff(tmpClient);
-    if (!tmpClient.isOpen) {
-      // The new connection gave up while we waited. The old one still serves
-      // until the move, and keeps a pending close()/QUIT's drain, so stay on it.
-      dbgMaintenance("New connection is closed, keeping the old socket");
+    if (!tmpClient.isReady) {
+      // The new connection gave up, or dropped and is still reconnecting, while
+      // we waited. The old one still serves until the move, and keeps a pending
+      // close()/QUIT's drain, so stay on it.
+      dbgMaintenance("New connection is not ready, keeping the old socket");
       tmpClient.destroy();
       this.#client._unpause();
       this.#onMigrated();
