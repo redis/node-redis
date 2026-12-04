@@ -641,8 +641,8 @@ export default class RedisClient<
   #himportRegistry: FieldsetRegistry;
   #preparedFieldsets = new PreparedFieldsets();
   #credentialsSubscription: Disposable | null = null;
-  // resolves a close() still waiting for the queue to drain
-  #pendingClose?: () => void;
+  // resolves each close() still waiting for the queue to drain
+  #pendingCloses = new Set<() => void>();
   // the QUIT whose reply is still pending. Each QUIT has its own token, so an
   // older one that destroy() ended cannot clear a newer one's state.
   #quitting?: object;
@@ -742,7 +742,7 @@ export default class RedisClient<
    * close() or QUIT is still waiting for pending commands to drain.
    */
   get _isClosing(): boolean {
-    return this._self.#pendingClose !== undefined || this._self.#quitting !== undefined;
+    return this._self.#pendingCloses.size > 0 || this._self.#quitting !== undefined;
   }
 
   get isOpen(): boolean {
@@ -1328,9 +1328,9 @@ export default class RedisClient<
      this._self.#socket = socket;
      this._self.#attachListeners(this._self.#socket);
      // a close() or QUIT still draining carries over to the new socket
-     if (this._self.#pendingClose) {
+     if (this._self.#pendingCloses.size) {
        socket.close();
-       this._self.#closeWhenDrained();
+       this._self.#closeWhenDrained([...this._self.#pendingCloses]);
      } else if (this._self.#quitting) {
        // so the server closing the connection after QUIT isn't taken for a failure
        socket.close();
@@ -2453,26 +2453,27 @@ export default class RedisClient<
       this._self.#credentialsSubscription?.dispose();
       this._self.#credentialsSubscription = null;
 
-      this._self.#pendingClose = resolve;
-      this._self.#closeWhenDrained();
+      this._self.#pendingCloses.add(resolve);
+      this._self.#closeWhenDrained([resolve]);
     });
   }
 
-  // Finishes a pending close() once the queue drains on the current socket. A
-  // maintenance handoff that swaps the socket calls this again for the new one:
-  // ejecting the old socket removes these listeners with all the others.
-  #closeWhenDrained() {
-    // Settle the close this drain belongs to. destroySocket() runs 'end'
-    // listeners before finish(), and one that reconnects and calls close()
-    // again installs its own resolver, which this must neither take nor clear.
+  // Finishes the given close() calls once the queue drains on the current
+  // socket. A maintenance handoff that swaps the socket calls this again for the
+  // new one with every close() still pending: ejecting the old socket removes
+  // these listeners with all the others.
+  #closeWhenDrained(resolvers: Array<() => void>) {
+    // Settle only the closes this drain belongs to. destroySocket() runs 'end'
+    // listeners before finish(), and one that reconnects and calls close() again
+    // adds its own resolver, which this must neither take nor settle.
     const socket = this.#socket,
-      resolve = this.#pendingClose,
       finish = () => {
         // destroySocket() publishes CONNECTION_CLOSED, so unregister after it to
         // keep this client's attributes on that metric.
         this.#unregisterFromMetrics();
-        if (this.#pendingClose === resolve) this.#pendingClose = undefined;
-        resolve?.();
+        for (const resolve of resolvers) {
+          if (this.#pendingCloses.delete(resolve)) resolve();
+        }
       };
 
     if (this.#queue.isEmpty()) {

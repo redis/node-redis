@@ -350,6 +350,25 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
     assert.equal(targetConnections, 0);
   });
 
+  it("settles every close() still draining when the handoff swaps the socket", async () => {
+    let ping: Promise<unknown> | undefined;
+    let first: Promise<void> | undefined;
+    let second: Promise<void> | undefined;
+    const { targetConnections } = await interruptHandoff(async client => {
+      ping = client.ping();
+      first = client.close();
+      // a close() still draining leaves the client free to connect again
+      client.connect().catch(() => {});
+      second = client.close();
+    }, async () => {
+      assert.equal(await raceSettled(ping!, 1000), "OK");
+      await raceSettled(second!, 1000);
+      // before the fix only the newest close() was carried across the swap
+      await raceSettled(first!, 1000);
+    });
+    assert.equal(targetConnections, 0);
+  });
+
   for (const reconnectStrategy of [false, undefined] as const) {
     it(`finishes commands queued before QUIT during the handoff, and closes (reconnectStrategy: ${reconnectStrategy ?? "default"})`, async () => {
       let ping: Promise<unknown> | undefined;
