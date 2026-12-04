@@ -2451,13 +2451,16 @@ export default class RedisClient<
   // maintenance handoff that swaps the socket calls this again for the new one:
   // ejecting the old socket removes these listeners with all the others.
   #closeWhenDrained() {
+    // Settle the close this drain belongs to. destroySocket() runs 'end'
+    // listeners before finish(), and one that reconnects and calls close()
+    // again installs its own resolver, which this must neither take nor clear.
     const socket = this.#socket,
+      resolve = this.#pendingClose,
       finish = () => {
         // destroySocket() publishes CONNECTION_CLOSED, so unregister after it to
         // keep this client's attributes on that metric.
         this.#unregisterFromMetrics();
-        const resolve = this.#pendingClose;
-        this.#pendingClose = undefined;
+        if (this.#pendingClose === resolve) this.#pendingClose = undefined;
         resolve?.();
       };
 
