@@ -69,7 +69,7 @@ describe("EnterpriseMaintenanceManager does not prevent proper options parsing",
  */
 describe("EnterpriseMaintenanceManager.parseSMigratedPush", () => {
   // Helper to create RESP-like push data with Buffer strings (matching actual decoder output)
-  function createPush(seqId: number, triplets: [string, string, string][]): any[] {
+  function createPush(seqId: number, triplets: [string, string, string][]): unknown[] {
     return [
       Buffer.from("SMIGRATED"),
       seqId,
@@ -186,14 +186,18 @@ describe("EnterpriseMaintenanceManager.parseSMigratedPush", () => {
 });
 
 describe("EnterpriseMaintenanceManager MOVING handoff", () => {
-  // A minimal RESP3 server: an empty map for HELLO, +OK for anything else.
-  // With `holdHandshake` set, HELLO waits until releaseHandshake().
-  async function startFakeNode({ holdHandshake = false } = {}) {
+  // A minimal RESP3 server: an empty map for HELLO, +OK for anything else, and
+  // like Redis it closes the connection after replying to QUIT.
+  // With `holdHandshake` set, HELLO waits until releaseHandshake(); with
+  // `holdPings`, PING waits until releasePings().
+  async function startFakeNode({ holdHandshake = false, holdPings = false } = {}) {
     const sockets = new Set<Socket>();
     const held: Array<() => void> = [];
+    const heldPings: Array<() => void> = [];
     const events = new EventEmitter();
     const server = createServer(socket => {
       sockets.add(socket);
+      events.emit("connection");
       socket.on("close", () => sockets.delete(socket));
       socket.on("data", chunk => {
         for (const command of chunk.toString().split("*").filter(part => /^\d+\r\n\$/.test(part))) {
@@ -205,6 +209,11 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
             } else {
               reply();
             }
+          } else if (holdPings && /^\d+\r\n\$4\r\nPING/i.test(command)) {
+            heldPings.push(() => socket.write("+OK\r\n"));
+            events.emit("ping");
+          } else if (/^\d+\r\n\$4\r\nQUIT/i.test(command)) {
+            socket.end("+OK\r\n");
           } else {
             socket.write("+OK\r\n");
           }
@@ -226,6 +235,10 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
       releaseHandshake() {
         for (const reply of held.splice(0)) reply();
       },
+      releasePings() {
+        holdPings = false;
+        for (const reply of heldPings.splice(0)) reply();
+      },
       dropConnections() {
         for (const socket of sockets) socket.destroy();
       },
@@ -240,15 +253,26 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
   type FakeNode = Awaited<ReturnType<typeof startFakeNode>>;
   type Client = ReturnType<typeof createClient>;
 
+  function raceSettled<T>(promise: Promise<T>, ms: number): Promise<T> {
+    return Promise.race([
+      promise,
+      sleep(ms).then(() => { throw new Error(`still pending after ${ms}ms`); }),
+    ]);
+  }
+
   // Starts a MOVING handoff and runs `interrupt` while the new socket is
-  // still connecting, then lets the handoff finish.
-  async function interruptHandoff(interrupt: (client: Client, source: FakeNode) => Promise<void>) {
+  // still connecting, then lets the handoff finish and runs `afterRelease`.
+  async function interruptHandoff(
+    interrupt: (client: Client, source: FakeNode) => Promise<void>,
+    afterRelease: () => Promise<void> = async () => {},
+    reconnectStrategy: false | undefined = false,
+  ) {
     const source = await startFakeNode();
     const target = await startFakeNode({ holdHandshake: true });
     const client = createClient({
       RESP: 3,
       maintNotifications: "enabled",
-      socket: { host: "127.0.0.1", port: source.port, reconnectStrategy: false },
+      socket: { host: "127.0.0.1", port: source.port, reconnectStrategy },
     });
     client.on("error", () => {});
 
@@ -260,6 +284,7 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
 
       await interrupt(client, source);
       target.releaseHandshake();
+      await afterRelease();
 
       // let the handoff finish; the server sees a close a moment later
       for (let i = 0; i < 50 && (i < 5 || target.openConnections() > 0); i++) {
@@ -283,16 +308,6 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
     assert.equal(targetConnections, 0);
   });
 
-  it("does not reopen a client closed during the handoff", async () => {
-    let closed: Promise<void> | undefined;
-    const { isOpen, targetConnections } = await interruptHandoff(async client => {
-      closed = client.close();
-    });
-    await closed;
-    assert.equal(isOpen, false);
-    assert.equal(targetConnections, 0);
-  });
-
   it("does not reopen a client whose reconnectStrategy gave up during the handoff", async () => {
     const { isOpen, targetConnections } = await interruptHandoff(async (client, source) => {
       const terminated = once(client, "terminated");
@@ -302,4 +317,189 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
     assert.equal(isOpen, false);
     assert.equal(targetConnections, 0);
   });
+
+  it("finishes commands queued before close() during the handoff, and closes", async () => {
+    let ping: Promise<unknown> | undefined;
+    let closed: Promise<void> | undefined;
+    const { isOpen, targetConnections } = await interruptHandoff(async client => {
+      // queued while the handoff has writing paused, then a graceful close
+      ping = client.ping();
+      closed = client.close();
+    }, async () => {
+      // the source keeps serving through the MOVING grace period
+      assert.equal(await raceSettled(ping!, 1000), "OK");
+      await raceSettled(closed!, 1000);
+    });
+    assert.equal(isOpen, false);
+    assert.equal(targetConnections, 0);
+  });
+
+  it("finishes commands queued before close() on the target when the source goes away during the handoff", async () => {
+    let ping: Promise<unknown> | undefined;
+    let closed: Promise<void> | undefined;
+    const { isOpen, targetConnections } = await interruptHandoff(async (client, source) => {
+      ping = client.ping();
+      closed = client.close();
+      source.dropConnections();
+    }, async () => {
+      // the close carries over to the new socket, so the queued work completes there
+      assert.equal(await raceSettled(ping!, 1000), "OK");
+      await raceSettled(closed!, 1000);
+    });
+    assert.equal(isOpen, false);
+    assert.equal(targetConnections, 0);
+  });
+
+  it("settles every close() still draining when the handoff swaps the socket", async () => {
+    let ping: Promise<unknown> | undefined;
+    let first: Promise<void> | undefined;
+    let second: Promise<void> | undefined;
+    const { targetConnections } = await interruptHandoff(async client => {
+      ping = client.ping();
+      first = client.close();
+      // a close() still draining leaves the client free to connect again
+      client.connect().catch(() => {});
+      second = client.close();
+    }, async () => {
+      assert.equal(await raceSettled(ping!, 1000), "OK");
+      await raceSettled(second!, 1000);
+      // before the fix only the newest close() was carried across the swap
+      await raceSettled(first!, 1000);
+    });
+    assert.equal(targetConnections, 0);
+  });
+
+  for (const reconnectStrategy of [false, undefined] as const) {
+    it(`finishes commands queued before QUIT during the handoff, and closes (reconnectStrategy: ${reconnectStrategy ?? "default"})`, async () => {
+      let ping: Promise<unknown> | undefined;
+      let quit: Promise<unknown> | undefined;
+      const { isOpen, targetConnections } = await interruptHandoff(async client => {
+        ping = client.ping();
+        quit = client.quit();
+      }, async () => {
+        assert.equal(await raceSettled(ping!, 1000), "OK");
+        assert.equal(await raceSettled(quit!, 1000), "OK");
+      }, reconnectStrategy);
+      // with the default strategy, the server closing after QUIT must not be
+      // taken for a failure and reconnect the client to the target
+      assert.equal(isOpen, false);
+      assert.equal(targetConnections, 0);
+    });
+  }
+
+  for (const drain of [undefined, "close", "QUIT"] as const) {
+    it(`keeps the old connection when the new one dies before the swap${drain ? `, and finishes ${drain}` : ""}`, async () => {
+      // the source holds a PING so the handoff waits on an in-flight reply
+      // after the new connection is up
+      const source = await startFakeNode({ holdPings: true });
+      const target = await startFakeNode();
+      const client = createClient({
+        RESP: 3,
+        maintNotifications: "enabled",
+        socket: { host: "127.0.0.1", port: source.port, reconnectStrategy: false },
+      });
+      client.on("error", () => {});
+      const unhandled: unknown[] = [];
+      const onUnhandled = (err: unknown) => unhandled.push(err);
+      process.on("unhandledRejection", onUnhandled);
+
+      try {
+        await client.connect();
+        const pingHeld = once(source.events, "ping");
+        const ping = client.ping();
+        await pingHeld;
+
+        const targetConnected = once(target.events, "connection");
+        source.sendMoving(target.port);
+        await targetConnected;
+        // let the new connection finish its handshake, then kill it while the
+        // handoff still waits on the held PING
+        await sleep(50);
+        target.dropConnections();
+        for (let i = 0; target.openConnections() > 0 && i < 50; i++) {
+          await sleep(10);
+        }
+        await sleep(20);
+
+        // queued while the handoff has writing paused, so the queue is still
+        // not empty when the in-flight PING completes and the swap runs
+        const queued = client.ping();
+        const drained = drain === undefined ? Promise.resolve() : drain === "close" ? client.close() : client.quit();
+        source.releasePings();
+
+        assert.equal(await raceSettled(ping, 1000), "OK");
+        assert.equal(await raceSettled(queued, 1000), "OK");
+        await raceSettled(drained, 1000);
+        await sleep(20);
+        // before the fix, installing the dead socket threw mid-swap and the
+        // drain never settled
+        assert.deepEqual(unhandled, []);
+        assert.equal(target.openConnections(), 0);
+        if (drain === undefined) {
+          // still usable on the old connection
+          assert.equal(client.isOpen, true);
+          assert.equal(await raceSettled(client.ping(), 1000), "OK");
+        } else {
+          assert.equal(client.isOpen, false);
+        }
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+        if (client.isOpen) client.destroy();
+        await source.close();
+        await target.close();
+      }
+    });
+  }
+  for (const drain of [undefined, "close", "QUIT"] as const) {
+    it(`keeps the old connection when the new one is still reconnecting at the swap${drain ? `, and finishes ${drain}` : ""}`, async () => {
+      // the source holds a PING so the handoff waits on an in-flight reply
+      const source = await startFakeNode({ holdPings: true });
+      // the target holds every handshake, so after a drop its reconnect stays
+      // open but never becomes ready
+      const target = await startFakeNode({ holdHandshake: true });
+      const client = createClient({
+        RESP: 3,
+        maintNotifications: "enabled",
+        socket: { host: "127.0.0.1", port: source.port, reconnectStrategy: 0 },
+      });
+      client.on("error", () => {});
+
+      try {
+        await client.connect();
+        const pingHeld = once(source.events, "ping");
+        const ping = client.ping();
+        await pingHeld;
+
+        const firstHandshake = once(target.events, "handshake");
+        source.sendMoving(target.port);
+        await firstHandshake;
+        target.releaseHandshake();
+        await sleep(50);
+        // drop the new connection once it is up; it reconnects at once and its
+        // second handshake is held, so it is open but not ready
+        const reconnectHandshake = once(target.events, "handshake");
+        target.dropConnections();
+        await reconnectHandshake;
+
+        const queued = client.ping();
+        const drained = drain === undefined ? Promise.resolve() : drain === "close" ? client.close() : client.quit();
+        source.releasePings();
+
+        assert.equal(await raceSettled(ping, 1000), "OK");
+        assert.equal(await raceSettled(queued, 1000), "OK");
+        await raceSettled(drained, 1000);
+        if (drain === undefined) {
+          // still usable on the old connection
+          assert.equal(client.isOpen, true);
+          assert.equal(await raceSettled(client.ping(), 1000), "OK");
+        } else {
+          assert.equal(client.isOpen, false);
+        }
+      } finally {
+        if (client.isOpen) client.destroy();
+        await source.close();
+        await target.close();
+      }
+    });
+  }
 });

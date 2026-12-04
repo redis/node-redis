@@ -641,6 +641,14 @@ export default class RedisClient<
   #himportRegistry: FieldsetRegistry;
   #preparedFieldsets = new PreparedFieldsets();
   #credentialsSubscription: Disposable | null = null;
+  // resolves each close() still waiting for the queue to drain
+  #pendingCloses = new Set<() => void>();
+  // the QUIT whose reply is still pending. Each QUIT has its own token, so an
+  // older one that destroy() ended cannot clear a newer one's state.
+  #quitting?: object;
+  // the pending QUIT a maintenance handoff swapped a socket in under, which
+  // that QUIT must tear down; destroy() ends that ownership
+  #quitCarried?: object;
   // Flag used to pause writing to the socket during maintenance windows.
   // When true, prevents new commands from being written while waiting for:
   // 1. New socket to be ready after maintenance redirect
@@ -727,6 +735,14 @@ export default class RedisClient<
     if (!this.#registered) return;
     ClientRegistry.instance.unregister(this.#clientIdentity.id);
     this.#registered = false;
+  }
+
+  /**
+   * @internal
+   * close() or QUIT is still waiting for pending commands to drain.
+   */
+  get _isClosing(): boolean {
+    return this._self.#pendingCloses.size > 0 || this._self.#quitting !== undefined;
   }
 
   get isOpen(): boolean {
@@ -1311,6 +1327,20 @@ export default class RedisClient<
      }
      this._self.#socket = socket;
      this._self.#attachListeners(this._self.#socket);
+     // a close() or QUIT still draining carries over to the new socket
+     if (this._self.#pendingCloses.size) {
+       socket.close();
+       this._self.#closeWhenDrained([...this._self.#pendingCloses]);
+     } else if (this._self.#quitting) {
+       // so the server closing the connection after QUIT isn't taken for a failure
+       socket.close();
+       const quitting = this._self.#quitCarried = this._self.#quitting;
+       // Once this connection ends there is nothing left for QUIT to tear down,
+       // and an 'end' listener may already have connected again.
+       socket.once('end', () => {
+         if (this._self.#quitCarried === quitting) this._self.#quitCarried = undefined;
+       });
+     }
    }
 
    /**
@@ -2381,12 +2411,27 @@ export default class RedisClient<
   QUIT(): Promise<string> {
     this._self.#credentialsSubscription?.dispose();
     this._self.#credentialsSubscription = null;
-    return this._self.#socket.quit(async () => {
+    const socket = this._self.#socket;
+    return socket.quit(async () => {
       clearTimeout(this._self.#pingTimer);
       const quitPromise = this._self.#queue.addCommand<string>(['QUIT']);
+      const quitting = {};
+      this._self.#quitting = quitting;
       this._self.#maybeScheduleWrite();
       this._self.#unregisterFromMetrics();
-      return quitPromise;
+      try {
+        return await quitPromise;
+      } finally {
+        if (this._self.#quitting === quitting) this._self.#quitting = undefined;
+        // socket.quit() tears down only the socket it started on; a maintenance
+        // handoff may have swapped in another while QUIT was pending. Leave it
+        // alone if destroy() ended the QUIT first: by now the caller may have
+        // connected again.
+        if (this._self.#quitCarried === quitting) {
+          this._self.#quitCarried = undefined;
+          this._self.#socket.destroySocket();
+        }
+      }
     });
   }
 
@@ -2413,35 +2458,52 @@ export default class RedisClient<
       this._self.#credentialsSubscription?.dispose();
       this._self.#credentialsSubscription = null;
 
-      // destroySocket() publishes CONNECTION_CLOSED, so unregister after it to keep
-      // this client's attributes on that metric.
-      if (this._self.#queue.isEmpty()) {
-        this._self.#socket.destroySocket();
-        this._self.#unregisterFromMetrics();
-        return resolve();
-      }
-
-      // A concurrent destroy() can force-kill the draining socket; it tears the socket down
-      // itself and emits `end`, so settle then too — otherwise we would wait forever for a
-      // `data` event that a destroyed socket never delivers, leaking this promise and its
-      // listeners.
-      const onEnd = () => {
-        this._self.#socket.off('data', maybeClose);
-        this._self.#unregisterFromMetrics();
-        resolve();
-      };
-      const maybeClose = () => {
-        if (!this._self.#queue.isEmpty()) return;
-
-        this._self.#socket.off('data', maybeClose);
-        this._self.#socket.off('end', onEnd);
-        this._self.#socket.destroySocket();
-        this._self.#unregisterFromMetrics();
-        resolve();
-      };
-      this._self.#socket.on('data', maybeClose);
-      this._self.#socket.once('end', onEnd);
+      this._self.#pendingCloses.add(resolve);
+      this._self.#closeWhenDrained([resolve]);
     });
+  }
+
+  // Finishes the given close() calls once the queue drains on the current
+  // socket. A maintenance handoff that swaps the socket calls this again for the
+  // new one with every close() still pending: ejecting the old socket removes
+  // these listeners with all the others.
+  #closeWhenDrained(resolvers: Array<() => void>) {
+    // Settle only the closes this drain belongs to. destroySocket() runs 'end'
+    // listeners before finish(), and one that reconnects and calls close() again
+    // adds its own resolver, which this must neither take nor settle.
+    const socket = this.#socket,
+      finish = () => {
+        // destroySocket() publishes CONNECTION_CLOSED, so unregister after it to
+        // keep this client's attributes on that metric.
+        this.#unregisterFromMetrics();
+        for (const resolve of resolvers) {
+          if (this.#pendingCloses.delete(resolve)) resolve();
+        }
+      };
+
+    if (this.#queue.isEmpty()) {
+      socket.destroySocket();
+      return finish();
+    }
+
+    // A concurrent destroy() can force-kill the draining socket; it tears the socket down
+    // itself and emits `end`, so settle then too — otherwise we would wait forever for a
+    // `data` event that a destroyed socket never delivers, leaking this promise and its
+    // listeners.
+    const onEnd = () => {
+      socket.off('data', maybeClose);
+      finish();
+    };
+    const maybeClose = () => {
+      if (!this.#queue.isEmpty()) return;
+
+      socket.off('data', maybeClose);
+      socket.off('end', onEnd);
+      socket.destroySocket();
+      finish();
+    };
+    socket.on('data', maybeClose);
+    socket.once('end', onEnd);
   }
 
   /**
@@ -2449,6 +2511,7 @@ export default class RedisClient<
    */
   destroy() {
     clearTimeout(this._self.#pingTimer);
+    this._self.#quitCarried = undefined;
     this._self.#queue.flushAll(new DisconnectsClientError());
     this._self.#socket.destroy();
     // Only flush the client-side cache if this client ever connected. A client
