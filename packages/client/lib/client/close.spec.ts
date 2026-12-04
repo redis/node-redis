@@ -223,4 +223,49 @@ describe('Client close', () => {
     });
   }
 
+  // A handoff can swap a socket in under a pending QUIT, which QUIT then tears
+  // down. If destroy() ended the QUIT first, that teardown must not reach a
+  // connection the caller has since started.
+  it('does not tear down a reconnect after destroy() ends a QUIT carried across a socket swap', async () => {
+    const transport = new net.Socket();
+    const swapped = new net.Socket();
+    const fresh = new net.Socket();
+    const createConnection = stub(net, 'createConnection').returns(fresh);
+    createConnection.onFirstCall().returns(transport);
+    createConnection.onSecondCall().returns(swapped);
+    for (const socket of [transport, swapped, fresh]) stub(socket, 'write').returns(true);
+    const client = RedisClient.create({
+      RESP: 2, disableClientInfo: true, socket: { reconnectStrategy: false }
+    }).on('error', () => {});
+    const donor = RedisClient.create({ RESP: 2, disableClientInfo: true }).on('error', () => {});
+
+    try {
+      const connecting = client.connect();
+      transport.emit('connect');
+      await connecting;
+      const donorConnecting = donor.connect();
+      swapped.emit('connect');
+      await donorConnecting;
+
+      const quit = client.quit();
+      quit.catch(() => {});
+      await new Promise<void>(resolve => setImmediate(resolve));
+      // what the handoff does: the QUIT is still pending when the socket swaps
+      client._insertSocket(donor._ejectSocket());
+
+      client.destroy();
+      const reconnecting = client.connect();
+      fresh.emit('connect');
+      await reconnecting;
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      assert.equal(client.isReady, true);
+      assert.equal(fresh.destroyed, false);
+    } finally {
+      client.destroy();
+      for (const socket of [transport, swapped, fresh]) socket.destroy();
+      createConnection.restore();
+    }
+  });
+
 });

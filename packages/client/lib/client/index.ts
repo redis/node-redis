@@ -645,6 +645,9 @@ export default class RedisClient<
   #pendingClose?: () => void;
   // a QUIT was sent and its reply is still pending
   #quitting = false;
+  // a maintenance handoff swapped a socket in under that pending QUIT, which
+  // must tear it down; destroy() ends that ownership
+  #quitCarried = false;
   // Flag used to pause writing to the socket during maintenance windows.
   // When true, prevents new commands from being written while waiting for:
   // 1. New socket to be ready after maintenance redirect
@@ -1330,6 +1333,7 @@ export default class RedisClient<
      } else if (this._self.#quitting) {
        // so the server closing the connection after QUIT isn't taken for a failure
        socket.close();
+       this._self.#quitCarried = true;
      }
    }
 
@@ -2413,8 +2417,13 @@ export default class RedisClient<
       } finally {
         this._self.#quitting = false;
         // socket.quit() tears down only the socket it started on; a maintenance
-        // handoff may have swapped in another while QUIT was pending
-        if (this._self.#socket !== socket) this._self.#socket.destroySocket();
+        // handoff may have swapped in another while QUIT was pending. Leave it
+        // alone if destroy() ended the QUIT first: by now the caller may have
+        // connected again.
+        if (this._self.#quitCarried) {
+          this._self.#quitCarried = false;
+          this._self.#socket.destroySocket();
+        }
       }
     });
   }
@@ -2494,6 +2503,7 @@ export default class RedisClient<
    */
   destroy() {
     clearTimeout(this._self.#pingTimer);
+    this._self.#quitCarried = false;
     this._self.#queue.flushAll(new DisconnectsClientError());
     this._self.#socket.destroy();
     // Only flush the client-side cache if this client ever connected. A client
