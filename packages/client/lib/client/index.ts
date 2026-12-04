@@ -1123,44 +1123,44 @@ export default class RedisClient<
     });
   }
 
+  async #initiateConnection() {
+    const promises = [],
+      chainId = Symbol('Socket Initiator');
+
+    const resubscribePromise = this.#queue.resubscribe(chainId);
+    resubscribePromise?.catch(error => {
+      if (error.message && error.message.startsWith('MOVED')) {
+        this.emit('__MOVED', this._self.#queue.removeAllPubSubListeners());
+      }
+    });
+    if (resubscribePromise) {
+      promises.push(resubscribePromise);
+    }
+
+    if (this.#monitorCallback) {
+      promises.push(
+        this.#queue.monitor(
+          this.#monitorCallback,
+          {
+            typeMapping: this._commandOptions?.typeMapping,
+            chainId,
+            asap: true
+          }
+        )
+      );
+    }
+
+    promises.push(...(await this.#handshake(chainId, true)));
+
+    if (promises.length) {
+      this.#write();
+      return Promise.all(promises);
+    }
+  }
+
   #initiateSocket(clientId: string): RedisSocket {
-    const socketInitiator = async () => {
-      const promises = [],
-        chainId = Symbol('Socket Initiator');
-
-      const resubscribePromise = this.#queue.resubscribe(chainId);
-      resubscribePromise?.catch(error => {
-        if (error.message && error.message.startsWith('MOVED')) {
-          this.emit('__MOVED', this._self.#queue.removeAllPubSubListeners());
-        }
-      });
-      if (resubscribePromise) {
-        promises.push(resubscribePromise);
-      }
-
-      if (this.#monitorCallback) {
-        promises.push(
-          this.#queue.monitor(
-            this.#monitorCallback,
-            {
-              typeMapping: this._commandOptions?.typeMapping,
-              chainId,
-              asap: true
-            }
-          )
-        );
-      }
-
-      promises.push(...(await this.#handshake(chainId, true)));
-
-      if (promises.length) {
-        this.#write();
-        return Promise.all(promises);
-      }
-    };
-
     const socket = new RedisSocket(
-      socketInitiator,
+      () => this.#initiateConnection(),
       clientId,
       this.#options.socket,
     );
@@ -1310,6 +1310,7 @@ export default class RedisClient<
        this._self.#dirtyWatch ??= 'Client reconnected after WATCH';
      }
      this._self.#socket = socket;
+     this._self.#socket.setInitiator(() => this._self.#initiateConnection());
      this._self.#attachListeners(this._self.#socket);
    }
 

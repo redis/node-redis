@@ -61,7 +61,7 @@ export type RedisSocketOptions = RedisTcpSocketOptions | RedisIpcOptions;
 export type RedisSocketInitiator = () => void | Promise<unknown>;
 
 export default class RedisSocket extends EventEmitter {
-  readonly #initiator;
+  #initiator: RedisSocketInitiator;
   readonly #connectTimeout;
   readonly #reconnectStrategy;
   readonly #socketFactory;
@@ -350,6 +350,10 @@ export default class RedisSocket extends EventEmitter {
       socket.removeListener('error', onSocketDied);
       socket.removeListener('close', onSocketDied);
     });
+  }
+
+  setInitiator(initiator: RedisSocketInitiator) {
+    this.#initiator = initiator;
   }
 
   setMaintenanceTimeout(ms?: number) {

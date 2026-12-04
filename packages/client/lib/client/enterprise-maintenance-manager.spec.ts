@@ -302,4 +302,34 @@ describe("EnterpriseMaintenanceManager MOVING handoff", () => {
     assert.equal(isOpen, false);
     assert.equal(targetConnections, 0);
   });
+
+  it("reconnects after the handoff", async () => {
+    const source = await startFakeNode();
+    const target = await startFakeNode();
+    const client = createClient({
+      RESP: 3,
+      maintNotifications: "enabled",
+      socket: { host: "127.0.0.1", port: source.port, reconnectStrategy: 50 },
+    });
+    client.on("error", () => {});
+
+    try {
+      await client.connect();
+      source.sendMoving(target.port);
+      // the handoff is done once the old connection to the source is closed
+      for (let i = 0; i < 50 && source.openConnections() > 0; i++) {
+        await sleep(10);
+      }
+      assert.equal(await client.ping(), "OK");
+
+      const reconnected = new Promise(resolve => client.once("ready", resolve));
+      target.dropConnections();
+      await reconnected;
+      assert.equal(await client.ping(), "OK");
+    } finally {
+      client.destroy();
+      await source.close();
+      await target.close();
+    }
+  });
 });
