@@ -5,6 +5,10 @@ import { TIME_SERIES_AGGREGATION_TYPE } from './CREATERULE';
 import { parseArgs } from '@redis/client/lib/commands/generic-transformers';
 
 describe('TS.MRANGE_SELECTED_LABELS', () => {
+  it('throws on an explicitly empty selected labels list', () => {
+    assert.throws(() => parseArgs(MRANGE_SELECTED_LABELS, '-', '+', [], 'label=value'));
+  });
+
   it('transformArguments', () => {
     assert.deepEqual(
       parseArgs(MRANGE_SELECTED_LABELS, '-', '+', 'label', 'label=value', {

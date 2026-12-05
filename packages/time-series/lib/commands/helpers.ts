@@ -332,6 +332,10 @@ export function parseSelectedLabelsArguments(
   parser: CommandParser,
   selectedLabels: RedisVariadicArgument
 ) {
+  if (Array.isArray(selectedLabels) && selectedLabels.length === 0) {
+    throw new Error('SELECTED_LABELS requires at least one label');
+  }
+
   parser.push('SELECTED_LABELS');
   parser.pushVariadic(selectedLabels);
 }

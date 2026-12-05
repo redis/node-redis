@@ -11,6 +11,10 @@ describe('TS.MGET_SELECTED_LABELS', () => {
     );
   });
 
+  it('throws on an explicitly empty selected labels list', () => {
+    assert.throws(() => parseArgs(MGET_SELECTED_LABELS, 'label=value', []));
+  });
+
   testUtils.testWithClient('client.ts.mGetSelectedLabels', async client => {
     const [, reply] = await Promise.all([
       client.ts.add('key', 0, 0, {
