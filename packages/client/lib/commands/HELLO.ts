@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
 import { RedisArgument, RespVersions, TuplesToMapReply, BlobStringReply, NumberReply, ArrayReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { transformModuleListReply } from './MODULE_LIST';
 
 export interface HelloOptions {
   protover?: RespVersions;
@@ -55,7 +56,8 @@ export default {
       id: reply[7],
       mode: reply[9],
       role: reply[11],
-      modules: reply[13]
+      // RESP2 sends each module as a flat [key, value, ...] array; map it like MODULE LIST does.
+      modules: transformModuleListReply(reply[13] as unknown as Array<unknown>)
     }),
     3: undefined as unknown as () => HelloReply
   }
