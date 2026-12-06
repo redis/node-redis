@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
 import { RedisArgument, RespVersions, TuplesToMapReply, BlobStringReply, NumberReply, ArrayReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { transformModuleListReply } from './MODULE_LIST';
 
 export interface HelloOptions {
   protover?: RespVersions;
@@ -48,15 +49,24 @@ export default {
     }
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<HelloReply>>) => ({
-      server: reply[1],
-      version: reply[3],
-      proto: reply[5],
-      id: reply[7],
-      mode: reply[9],
-      role: reply[11],
-      modules: reply[13]
-    }),
+    2: (reply: UnwrapReply<Resp2Reply<HelloReply>>) => {
+      // Read the fields by name: Sentinel leaves out the role pair, so positions differ.
+      const fields = new Map<string, unknown>();
+      for (let i = 0; i < reply.length; i += 2) {
+        fields.set(String(reply[i]), reply[i + 1]);
+      }
+
+      return {
+        server: fields.get('server') as BlobStringReply,
+        version: fields.get('version') as BlobStringReply,
+        proto: fields.get('proto') as NumberReply<RespVersions>,
+        id: fields.get('id') as NumberReply,
+        mode: fields.get('mode') as BlobStringReply,
+        role: fields.get('role') as BlobStringReply,
+        // RESP2 sends each module as a flat [key, value, ...] array; map it like MODULE LIST does.
+        modules: transformModuleListReply((fields.get('modules') ?? []) as Array<unknown>)
+      };
+    },
     3: undefined as unknown as () => HelloReply
   }
 } as const satisfies Command;
