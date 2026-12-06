@@ -98,6 +98,21 @@ describe('HELLO', () => {
     ]);
   });
 
+  it('transformReply RESP2 reads a Sentinel reply, which has no role', () => {
+    const reply = HELLO.transformReply[2]([
+      'server', 'redis',
+      'version', '8.0.0',
+      'proto', 2,
+      'id', 1,
+      'mode', 'sentinel',
+      'modules', []
+    ] as unknown as Parameters<typeof HELLO.transformReply[2]>[0]);
+
+    assert.equal(reply.mode, 'sentinel');
+    assert.equal(reply.role, undefined);
+    assert.deepEqual(reply.modules, []);
+  });
+
   testUtils.testWithClient('client.hello RESP2 modules', async client => {
     const reply = await client.hello();
     assert.equal(reply.proto, 2);
