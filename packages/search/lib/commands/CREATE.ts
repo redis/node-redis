@@ -364,8 +364,10 @@ export function parseSchema(parser: CommandParser, schema: RediSearchSchema) {
         }
 
         case SCHEMA_FIELD_TYPE.GEOSHAPE:
+          // The server takes the coordinate system as a bare token after
+          // GEOSHAPE (`GEOSHAPE FLAT`); there is no COORD_SYSTEM keyword.
           if (fieldOptions.COORD_SYSTEM !== undefined) {
-            parser.push('COORD_SYSTEM', fieldOptions.COORD_SYSTEM);
+            parser.push(fieldOptions.COORD_SYSTEM);
           }
 
           if (fieldOptions.INDEXMISSING) {

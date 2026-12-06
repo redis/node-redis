@@ -344,7 +344,32 @@ describe('FT.CREATE', () => {
                 COORD_SYSTEM: 'SPHERICAL'
               }
             }),
-            ['FT.CREATE', 'index', 'SCHEMA', 'field', 'GEOSHAPE', 'COORD_SYSTEM', 'SPHERICAL']
+            ['FT.CREATE', 'index', 'SCHEMA', 'field', 'GEOSHAPE', 'SPHERICAL']
+          );
+        });
+
+        it('with COORD_SYSTEM FLAT', () => {
+          assert.deepEqual(
+            parseArgs(CREATE, 'index', {
+              field: {
+                type: SCHEMA_FIELD_TYPE.GEOSHAPE,
+                COORD_SYSTEM: 'FLAT'
+              }
+            }),
+            ['FT.CREATE', 'index', 'SCHEMA', 'field', 'GEOSHAPE', 'FLAT']
+          );
+        });
+
+        it('with COORD_SYSTEM and INDEXMISSING', () => {
+          assert.deepEqual(
+            parseArgs(CREATE, 'index', {
+              field: {
+                type: SCHEMA_FIELD_TYPE.GEOSHAPE,
+                COORD_SYSTEM: 'FLAT',
+                INDEXMISSING: true
+              }
+            }),
+            ['FT.CREATE', 'index', 'SCHEMA', 'field', 'GEOSHAPE', 'FLAT', 'INDEXMISSING']
           );
         });
       });
@@ -622,6 +647,29 @@ describe('FT.CREATE', () => {
     assert.equal(
       await client.ft.create('index', {
         field: SCHEMA_FIELD_TYPE.TEXT
+      }),
+      'OK'
+    );
+  }, GLOBAL.SERVERS.OPEN);
+
+  testUtils.testWithClientIfVersionWithinRange([[8], 'LATEST'], 'client.ft.create GEOSHAPE with COORD_SYSTEM', async client => {
+    assert.equal(
+      await client.ft.create('index-flat', {
+        geom: {
+          type: SCHEMA_FIELD_TYPE.GEOSHAPE,
+          COORD_SYSTEM: 'FLAT'
+        }
+      }),
+      'OK'
+    );
+
+    assert.equal(
+      await client.ft.create('index-spherical', {
+        geom: {
+          type: SCHEMA_FIELD_TYPE.GEOSHAPE,
+          COORD_SYSTEM: 'SPHERICAL',
+          INDEXMISSING: true
+        }
       }),
       'OK'
     );
