@@ -41,6 +41,48 @@ describe('INFO', () => {
     });
   });
 
+  it('transformReply keeps number_of_admin_ops and cursor_stats.index_total_internal', () => {
+    const ret = INFO.transformReply[2]([
+      'index_name', 'index',
+      'number_of_uses', 0,
+      'number_of_admin_ops', 1,
+      'cursor_stats', [
+        'global_idle', 0,
+        'global_total', 0,
+        'index_capacity', 128,
+        'index_total', 0,
+        'index_total_internal', 0
+      ]
+    ] as unknown as Parameters<typeof INFO.transformReply[2]>[0]);
+
+    assert.equal(ret.number_of_admin_ops, 1);
+    assert.deepStrictEqual(ret.cursor_stats, {
+      global_idle: 0,
+      global_total: 0,
+      index_capacity: 128,
+      index_total: 0,
+      index_total_internal: 0
+    });
+  });
+
+  for (const RESP of [2, 3] as const) {
+    testUtils.testWithClientIfVersionWithinRange([[8, 12], 'LATEST'], `client.ft.info number_of_admin_ops and index_total_internal (RESP${RESP})`, async client => {
+      await client.ft.create('index', {
+        field: SCHEMA_FIELD_TYPE.TEXT
+      });
+
+      const ret = await client.ft.info('index');
+      assert.equal(typeof ret.number_of_admin_ops, 'number');
+      assert.equal(typeof ret.cursor_stats.index_total_internal, 'number');
+    }, {
+      ...GLOBAL.SERVERS.OPEN,
+      clientOptions: {
+        ...GLOBAL.SERVERS.OPEN.clientOptions,
+        RESP
+      }
+    });
+  }
+
   describe('transformReply attribute flags', () => {
     // RESP2 sends flags as bare tokens after each attribute's key/value pairs
     const reply = [
