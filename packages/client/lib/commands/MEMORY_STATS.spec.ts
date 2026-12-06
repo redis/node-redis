@@ -45,4 +45,33 @@ describe('MEMORY STATS', () => {
     }
   }, GLOBAL.SERVERS.OPEN);
 
+  it('transformReply RESP2 maps each db.N entry like RESP3', () => {
+    const reply = MEMORY_STATS.transformReply[2]([
+      'keys.count', 1,
+      'db.0', ['overhead.hashtable.main', 392, 'overhead.hashtable.expires', 232],
+      'dataset.percentage', '12.5'
+    ] as unknown as Parameters<typeof MEMORY_STATS.transformReply[2]>[0]);
+
+    assert.deepEqual(reply, {
+      'keys.count': 1,
+      'db.0': {
+        'overhead.hashtable.main': 392,
+        'overhead.hashtable.expires': 232
+      },
+      'dataset.percentage': 12.5
+    });
+  });
+
+  testUtils.testWithClient('client.memoryStats RESP2 db.N', async client => {
+    await client.set('key', 'value');
+    const memoryStats = await client.memoryStats() as Record<string, unknown>;
+    const db = memoryStats['db.0'] as Record<string, unknown>;
+    assert.ok(!Array.isArray(db));
+    assert.equal(typeof db['overhead.hashtable.main'], 'number');
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: {
+      RESP: 2
+    }
+  });
 });
