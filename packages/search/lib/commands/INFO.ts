@@ -53,6 +53,10 @@ export interface InfoReply {
   indexing: NumberReply;
   percent_indexed: DoubleReply;
   number_of_uses: NumberReply;
+  /**
+   * Not sent by older servers.
+   */
+  number_of_admin_ops?: NumberReply;
   cleaning: NumberReply;
   gc_stats: {
     bytes_collected: DoubleReply;
@@ -68,6 +72,10 @@ export interface InfoReply {
     global_total: NumberReply;
     index_capacity: NumberReply;
     index_total: NumberReply;
+    /**
+     * Not sent by older servers.
+     */
+    index_total_internal?: NumberReply;
   };
   /**
    * Number of queries executed per dialect version, keyed by `dialect_N`
@@ -106,6 +114,7 @@ function transformV2Reply(reply: Array<unknown>, preserve?: unknown, typeMapping
       case 'hash_indexing_failures':
       case 'indexing':
       case 'number_of_uses':
+      case 'number_of_admin_ops':
       case 'cleaning':
       case 'stopwords_list':
         ret[key] = reply[i+1] as never;
@@ -177,6 +186,7 @@ function transformV2Reply(reply: Array<unknown>, preserve?: unknown, typeMapping
             case 'global_total':
             case 'index_capacity':
             case 'index_total':
+            case 'index_total_internal':
               innerRet[innerKey] = array[i+1] as NumberReply;
               break;
           }
