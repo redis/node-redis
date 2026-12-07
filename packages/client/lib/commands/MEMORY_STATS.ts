@@ -1,6 +1,6 @@
 import { CommandParser } from '../client/parser';
 import { TuplesToMapReply, BlobStringReply, NumberReply, DoubleReply, ArrayReply, UnwrapReply, Command, TypeMapping } from '../RESP/types'; 
-import { transformDoubleReply } from './generic-transformers';
+import { transformDoubleReply, transformTuplesReply } from './generic-transformers';
 
 export type MemoryStatsReply = TuplesToMapReply<[
   [BlobStringReply<'peak.allocated'>, NumberReply],
@@ -19,7 +19,6 @@ export type MemoryStatsReply = TuplesToMapReply<[
   [BlobStringReply<'overhead.db.hashtable.lut'>, NumberReply],
   /** added in 7.4 */
   [BlobStringReply<'overhead.db.hashtable.rehashing'>, NumberReply],
-  // FIXME: 'db.0', and perhaps others' is here and is a map that should be handled?
   [BlobStringReply<'overhead.total'>, NumberReply],
   /** added in 7.4 */
   [BlobStringReply<'db.dict.rehashing.count'>, NumberReply],
@@ -63,8 +62,14 @@ export default {
           case 'fragmentation':
             reply[rawReply[i++].toString()] = transformDoubleReply[2](rawReply[i++] as unknown as BlobStringReply, preserve, typeMapping);
             break;
-          default:
-            reply[rawReply[i++].toString()] = rawReply[i++];
+          default: {
+            const key = rawReply[i++].toString();
+            const value = rawReply[i++];
+            // 'db.N' entries are maps, which RESP2 sends as flat [key, value, ...] arrays.
+            reply[key] = Array.isArray(value) ?
+              transformTuplesReply(value as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping) as unknown as NumberReply :
+              value;
+          }
         }
         
       }
