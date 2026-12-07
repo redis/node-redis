@@ -15,7 +15,7 @@ export type InfoRawReplyTypes = SimpleStringReply |
   TimeSeriesDuplicatePolicies | null |
   Array<[name: BlobStringReply, value: BlobStringReply]> |
   BlobStringReply |
-  Array<[key: BlobStringReply, timeBucket: NumberReply, aggregationType: TimeSeriesAggregationType]> |
+  Array<InfoRuleTuple> |
   DoubleReply
 
 export type InfoRawReply = Array<InfoRawReplyTypes>;
@@ -69,7 +69,9 @@ export interface InfoReply {
   rules: Array<{
     key: BlobStringReply;
     timeBucket: NumberReply;
-    aggregationType: TimeSeriesAggregationType
+    aggregationType: TimeSeriesAggregationType;
+    /** The `alignTimestamp` given to `TS.CREATERULE` (0 when none was given) */
+    alignTimestamp?: NumberReply;
   }>;
   /** Added in 7.4 */
   ignoreMaxTimeDiff: NumberReply;
@@ -101,14 +103,21 @@ function normalizeInfoLabels(labels: unknown): Array<[name: BlobStringReply, val
   return mapLikeEntries(labels).map(([name, value]) => [name as unknown as BlobStringReply, value as BlobStringReply]);
 }
 
-function normalizeInfoRules(rules: unknown): Array<[key: BlobStringReply, timeBucket: NumberReply, aggregationType: TimeSeriesAggregationType]> {
-  const normalized: Array<[key: BlobStringReply, timeBucket: NumberReply, aggregationType: TimeSeriesAggregationType]> = [];
+type InfoRuleTuple = [
+  key: BlobStringReply,
+  timeBucket: NumberReply,
+  aggregationType: TimeSeriesAggregationType,
+  alignTimestamp?: NumberReply
+];
+
+function normalizeInfoRules(rules: unknown): Array<InfoRuleTuple> {
+  const normalized: Array<InfoRuleTuple> = [];
 
   const aggregationTypes = new Set(
     Object.values(TIME_SERIES_AGGREGATION_TYPE).map(type => type.toUpperCase())
   );
 
-  const parseRuleTuple = (rule: Array<unknown>): [BlobStringReply, NumberReply, TimeSeriesAggregationType] => {
+  const parseRuleTuple = (rule: Array<unknown>): InfoRuleTuple => {
     const stringCandidates = rule.filter((value): value is string | Buffer => typeof value === 'string' || value instanceof Buffer);
     const numberCandidates = rule.filter((value): value is number => typeof value === 'number');
 
@@ -121,14 +130,16 @@ function normalizeInfoRules(rules: unknown): Array<[key: BlobStringReply, timeBu
     return [
       (keyCandidate ?? rule[0]) as BlobStringReply,
       (numberCandidates[0] ?? Number(rule[1])) as unknown as NumberReply,
-      (aggregationCandidate ?? rule[2]) as TimeSeriesAggregationType
+      (aggregationCandidate ?? rule[2]) as TimeSeriesAggregationType,
+      numberCandidates[1] as unknown as NumberReply | undefined
     ];
   };
 
   if (!Array.isArray(rules)) {
     for (const [key, value] of mapLikeEntries(rules)) {
       if (Array.isArray(value)) {
-        const timeBucket = value.find(item => typeof item === 'number') ?? Number(value[0]);
+        const numbers = value.filter(item => typeof item === 'number');
+        const timeBucket = numbers[0] ?? Number(value[0]);
         const aggregationType = value.find(item => {
           return (typeof item === 'string' || item instanceof Buffer) &&
             aggregationTypes.has(item.toString().toUpperCase());
@@ -137,7 +148,8 @@ function normalizeInfoRules(rules: unknown): Array<[key: BlobStringReply, timeBu
         normalized.push([
           key as unknown as BlobStringReply,
           timeBucket as NumberReply,
-          aggregationType as TimeSeriesAggregationType
+          aggregationType as TimeSeriesAggregationType,
+          numbers[1] as NumberReply | undefined
         ]);
         continue;
       }
@@ -145,11 +157,13 @@ function normalizeInfoRules(rules: unknown): Array<[key: BlobStringReply, timeBu
       const object = mapLikeToObject(value);
       const timeBucket = getMapValue(object, ['timeBucket', 'time_bucket']) as NumberReply;
       const aggregationType = getMapValue(object, ['aggregationType', 'aggregation_type']) as TimeSeriesAggregationType;
+      const alignTimestamp = getMapValue(object, ['alignTimestamp', 'align_timestamp']) as NumberReply | undefined;
 
       normalized.push([
         key as unknown as BlobStringReply,
         timeBucket,
-        aggregationType
+        aggregationType,
+        alignTimestamp
       ]);
     }
 
@@ -170,7 +184,8 @@ function normalizeInfoRules(rules: unknown): Array<[key: BlobStringReply, timeBu
     const key = getMapValue(object, ['key']);
     const timeBucket = getMapValue(object, ['timeBucket', 'time_bucket']);
     const aggregationType = getMapValue(object, ['aggregationType', 'aggregation_type']);
-    normalized.push(parseRuleTuple([key, timeBucket, aggregationType]));
+    const alignTimestamp = getMapValue(object, ['alignTimestamp', 'align_timestamp']);
+    normalized.push(parseRuleTuple([key, timeBucket, aggregationType, alignTimestamp]));
   }
 
   return normalized;
@@ -228,11 +243,12 @@ function transformInfoReplyResp2(reply: InfoRawReply, _: unknown, typeMapping?: 
         );
         break;
       case 'rules':
-        ret[key] = (reply[i + 1] as Array<[key: BlobStringReply, timeBucket: NumberReply, aggregationType: TimeSeriesAggregationType]>).map(
-          ([key, timeBucket, aggregationType]) => ({
+        ret[key] = (reply[i + 1] as Array<InfoRuleTuple>).map(
+          ([key, timeBucket, aggregationType, alignTimestamp]) => ({
             key,
             timeBucket,
-            aggregationType
+            aggregationType,
+            ...(alignTimestamp === undefined ? {} : { alignTimestamp })
           })
         );
         break;
