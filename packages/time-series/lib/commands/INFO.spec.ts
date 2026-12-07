@@ -22,14 +22,14 @@ describe('TS.INFO', () => {
         it('RESP2', () => {
             const reply = INFO.transformReply[2]([
                 'rules', [['dst', 60000, 'AVG', 5000], ['dst2', 10, 'COUNT', 0]]
-            ] as any);
+            ] as unknown as Parameters<typeof INFO.transformReply[2]>[0]);
             assert.deepEqual(reply.rules, expected);
         });
 
         it('RESP3', () => {
             const reply = INFO.transformReply[3]({
                 rules: { dst: [60000, 'AVG', 5000], dst2: [10, 'COUNT', 0] }
-            } as any);
+            } as unknown as Parameters<typeof INFO.transformReply[3]>[0]);
             assert.deepEqual(reply.rules, expected);
         });
     });
