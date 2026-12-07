@@ -41,7 +41,7 @@ function transformModuleReply(moduleReply: unknown) {
   return result as { name: BlobStringReply; ver: NumberReply } & Record<string, unknown>;
 }
 
-function transformModuleListReply(reply: Array<unknown>) {
+export function transformModuleListReply(reply: Array<unknown>) {
   return reply.map(moduleReply => transformModuleReply(moduleReply));
 }
 

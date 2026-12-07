@@ -80,6 +80,56 @@ describe('HELLO', () => {
     minimumDockerVersion: [6, 2]
   });
 
+  it('transformReply RESP2 maps each module like MODULE LIST', () => {
+    const reply = HELLO.transformReply[2]([
+      'server', 'redis',
+      'version', '8.0.0',
+      'proto', 2,
+      'id', 1,
+      'mode', 'standalone',
+      'role', 'master',
+      'modules', [
+        ['name', 'search', 'ver', 80000, 'path', '/path/redisearch.so', 'args', []]
+      ]
+    ] as unknown as Parameters<typeof HELLO.transformReply[2]>[0]);
+
+    assert.deepEqual(reply.modules, [
+      { name: 'search', ver: 80000, path: '/path/redisearch.so', args: [] }
+    ]);
+  });
+
+  it('transformReply RESP2 reads a Sentinel reply, which has no role', () => {
+    const reply = HELLO.transformReply[2]([
+      'server', 'redis',
+      'version', '8.0.0',
+      'proto', 2,
+      'id', 1,
+      'mode', 'sentinel',
+      'modules', []
+    ] as unknown as Parameters<typeof HELLO.transformReply[2]>[0]);
+
+    assert.equal(reply.mode, 'sentinel');
+    assert.equal(reply.role, undefined);
+    assert.deepEqual(reply.modules, []);
+  });
+
+  testUtils.testWithClient('client.hello RESP2 modules', async client => {
+    const reply = await client.hello();
+    assert.equal(reply.proto, 2);
+    assert.ok(Array.isArray(reply.modules));
+    for (const module of reply.modules) {
+      assert.ok(!Array.isArray(module));
+      assert.equal(typeof module.name, 'string');
+      assert.equal(typeof module.ver, 'number');
+    }
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: {
+      RESP: 2
+    },
+    minimumDockerVersion: [6, 2]
+  });
+
   testUtils.testWithClient('client.hello with an empty SETNAME', async client => {
     await client.clientSetName('hello-name');
 
