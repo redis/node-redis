@@ -13,7 +13,7 @@ describe('CMS.INFO', () => {
 
   it('transformReply keeps cell_size', () => {
     assert.deepEqual(
-      INFO.transformReply[2](['width', 10, 'depth', 5, 'count', 0, 'cell_size', 4] as any),
+      INFO.transformReply[2](['width', 10, 'depth', 5, 'count', 0, 'cell_size', 4] as unknown as Parameters<typeof INFO.transformReply[2]>[0]),
       { width: 10, depth: 5, count: 0, cell_size: 4 }
     );
   });
