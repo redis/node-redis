@@ -6,14 +6,14 @@ export type CmsInfoReplyMap = TuplesToMapReply<[
   [SimpleStringReply<'width'>, NumberReply],
   [SimpleStringReply<'depth'>, NumberReply],
   [SimpleStringReply<'count'>, NumberReply],
-  [SimpleStringReply<'cell size'>, NumberReply]
+  [SimpleStringReply<'cell_size'>, NumberReply]
 ]>;
 
 export interface CmsInfoReply {
   width: NumberReply;
   depth: NumberReply;
   count: NumberReply;
-  'cell size'?: NumberReply;
+  cell_size?: NumberReply;
 }
  
 export default {

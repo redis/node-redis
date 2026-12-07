@@ -11,6 +11,13 @@ describe('CMS.INFO', () => {
     );
   });
 
+  it('transformReply keeps cell_size', () => {
+    assert.deepEqual(
+      INFO.transformReply[2](['width', 10, 'depth', 5, 'count', 0, 'cell_size', 4] as any),
+      { width: 10, depth: 5, count: 0, cell_size: 4 }
+    );
+  });
+
   testUtils.testWithClient('client.cms.info', async client => {
     const width = 1000,
       depth = 5,
@@ -22,10 +29,10 @@ describe('CMS.INFO', () => {
     assert.equal(reply.width, width);
     assert.equal(reply.depth, depth);
     assert.equal(reply.count, 0);
-    // Newer server builds also report the counter byte width (uint32 => 4);
+    // Newer server builds also report the counter byte width (uint32 => 4) as `cell_size`;
     // older builds omit the field entirely.
-    if ('cell size' in reply) {
-      assert.equal(reply['cell size'], 4);
+    if ('cell_size' in reply) {
+      assert.equal(reply.cell_size, 4);
     }
   }, GLOBAL.SERVERS.OPEN);
 });
