@@ -47,11 +47,13 @@ try {
 console.log(`Starting consumer ${consumerName}.`);
 
 const pool = await client.createPool().connect();
+// Allow time for Redis to reply after the 5-second BLOCK.
+const blockingReads = pool.withCommandOptions({ timeout: 10000 });
 
 while (true) {
   try {
     // https://redis.io/commands/xreadgroup/
-    let response = await pool.xReadGroup(
+    let response = await blockingReads.xReadGroup(
       'myconsumergroup',
       consumerName, [
         // XREADGROUP can read from multiple streams, starting at a
