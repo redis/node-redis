@@ -149,6 +149,42 @@ describe('HOTKEYS GET', () => {
     minimumDockerVersion: [8, 6]
   });
 
+  testUtils.testWithClient('client.hotkeysGet leaves out the totals of the metrics that were not selected', async client => {
+    await client.hotkeysStop();
+    await client.hotkeysReset();
+
+    await client.hotkeysStart({
+      METRICS: { count: 1, NET: true }
+    });
+    await client.set('testKey', 'value');
+
+    const netOnly = await client.hotkeysGet();
+    assert.ok(netOnly, 'Expected reply to not be null');
+    assert.equal(typeof netOnly.totalNetBytes, 'number');
+    assert.equal(netOnly.totalCpuTimeSysMs, undefined);
+    assert.equal(netOnly.totalCpuTimeUserMs, undefined);
+
+    await client.hotkeysStop();
+    await client.hotkeysReset();
+
+    await client.hotkeysStart({
+      METRICS: { count: 1, CPU: true }
+    });
+    await client.set('testKey', 'value');
+
+    const cpuOnly = await client.hotkeysGet();
+    assert.ok(cpuOnly, 'Expected reply to not be null');
+    assert.equal(typeof cpuOnly.totalCpuTimeSysMs, 'number');
+    assert.equal(typeof cpuOnly.totalCpuTimeUserMs, 'number');
+    assert.equal(cpuOnly.totalNetBytes, undefined);
+
+    await client.hotkeysStop();
+    await client.hotkeysReset();
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    minimumDockerVersion: [8, 6]
+  });
+
   testUtils.testWithClient('client.hotkeysGet returns data after stopping', async client => {
     // Clean up any existing state first
     await client.hotkeysStop();
