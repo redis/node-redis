@@ -37,9 +37,12 @@ export interface HotkeysGetReply {
   netBytesAllCommandsAllSlots: number;
   collectionStartTimeUnixMs: number;
   collectionDurationMs: number;
-  totalCpuTimeSysMs: number;
-  totalCpuTimeUserMs: number;
-  totalNetBytes: number;
+  /** Only present when the CPU metric was selected in HOTKEYS START */
+  totalCpuTimeSysMs?: number;
+  /** Only present when the CPU metric was selected in HOTKEYS START */
+  totalCpuTimeUserMs?: number;
+  /** Only present when the NET metric was selected in HOTKEYS START */
+  totalNetBytes?: number;
   byCpuTimeUs?: Array<HotkeyEntry>;
   byNetBytes?: Array<HotkeyEntry>;
 }
