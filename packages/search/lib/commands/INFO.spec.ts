@@ -105,6 +105,31 @@ describe('INFO', () => {
     }]);
   });
 
+  it('transformReply keeps field statistics with RESP_TYPES.MAP: Map typeMapping', () => {
+    const ret = INFO.transformReply[2]([
+      'index_name', 'index',
+      'field statistics', [
+        ['identifier', 'n', 'attribute', 'n', 'Index Errors', [
+          'indexing failures', 1,
+          'last indexing error', 'Invalid numeric value',
+          'last indexing error key', 'doc:1'
+        ]]
+      ]
+    ] as unknown as Parameters<typeof INFO.transformReply[2]>[0], undefined, {
+      [RESP_TYPES.MAP]: Map
+    });
+
+    assert.deepStrictEqual(ret['field statistics'], [new Map<string, unknown>([
+      ['identifier', 'n'],
+      ['attribute', 'n'],
+      ['Index Errors', new Map<string, unknown>([
+        ['indexing failures', 1],
+        ['last indexing error', 'Invalid numeric value'],
+        ['last indexing error key', 'doc:1']
+      ])]
+    ])]);
+  });
+
   for (const RESP of [2, 3] as const) {
     testUtils.testWithClientIfVersionWithinRange([[8], 'LATEST'], `client.ft.info field statistics (RESP${RESP})`, async client => {
       await client.ft.create('index', {

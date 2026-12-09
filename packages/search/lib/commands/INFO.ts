@@ -24,6 +24,32 @@ export interface InfoAttributeReply extends RespType<
   Map<SimpleStringReply, SimpleStringReply | ArrayReply<SimpleStringReply>> | Array<SimpleStringReply | ArrayReply<SimpleStringReply>>
 > {}
 
+export interface InfoFieldIndexErrorsReply extends RespType<
+  RESP_TYPES['MAP'],
+  {
+    'indexing failures': NumberReply;
+    'last indexing error': BlobStringReply;
+    'last indexing error key': BlobStringReply;
+  },
+  Map<SimpleStringReply, NumberReply | BlobStringReply>,
+  Array<SimpleStringReply | NumberReply | BlobStringReply>
+> {}
+
+export interface InfoFieldStatisticsReply extends RespType<
+  RESP_TYPES['MAP'],
+  {
+    identifier: SimpleStringReply;
+    attribute: SimpleStringReply;
+    'Index Errors': InfoFieldIndexErrorsReply;
+    memory?: NumberReply;
+    marked_deleted?: NumberReply;
+    direct_hnsw_insertions?: NumberReply;
+    flat_buffer_size?: NumberReply;
+  },
+  Map<SimpleStringReply, SimpleStringReply | NumberReply | InfoFieldIndexErrorsReply>,
+  Array<SimpleStringReply | NumberReply | InfoFieldIndexErrorsReply>
+> {}
+
 export interface InfoReply {
   index_name: SimpleStringReply;
   index_options: ArrayReply<SimpleStringReply>;
@@ -92,19 +118,7 @@ export interface InfoReply {
     'last indexing error key': BlobStringReply;
     'background indexing status': BlobStringReply;
   };
-  'field statistics'?: Array<{
-    identifier: SimpleStringReply;
-    attribute: SimpleStringReply;
-    'Index Errors': {
-      'indexing failures': NumberReply;
-      'last indexing error': BlobStringReply;
-      'last indexing error key': BlobStringReply;
-    };
-    memory?: NumberReply;
-    marked_deleted?: NumberReply;
-    direct_hnsw_insertions?: NumberReply;
-    flat_buffer_size?: NumberReply;
-  }>;
+  'field statistics'?: Array<InfoFieldStatisticsReply>;
   stopwords_list?: ArrayReply<BlobStringReply> | TuplesReply<[NullReply]>;
 }
 
