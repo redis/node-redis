@@ -65,6 +65,96 @@ describe('INFO', () => {
     });
   });
 
+  it('transformReply keeps field statistics', () => {
+    const ret = INFO.transformReply[2]([
+      'index_name', 'index',
+      'field statistics', [
+        ['identifier', 'n', 'attribute', 'n', 'Index Errors', [
+          'indexing failures', 1,
+          'last indexing error', 'Invalid numeric value',
+          'last indexing error key', 'doc:1'
+        ]],
+        ['identifier', 'v', 'attribute', 'v', 'Index Errors', [
+          'indexing failures', 0,
+          'last indexing error', 'N/A',
+          'last indexing error key', 'N/A'
+        ], 'memory', 0, 'marked_deleted', 0, 'direct_hnsw_insertions', 0, 'flat_buffer_size', 0]
+      ]
+    ] as unknown as Parameters<typeof INFO.transformReply[2]>[0]);
+
+    assert.deepStrictEqual(ret['field statistics'], [{
+      identifier: 'n',
+      attribute: 'n',
+      'Index Errors': {
+        'indexing failures': 1,
+        'last indexing error': 'Invalid numeric value',
+        'last indexing error key': 'doc:1'
+      }
+    }, {
+      identifier: 'v',
+      attribute: 'v',
+      'Index Errors': {
+        'indexing failures': 0,
+        'last indexing error': 'N/A',
+        'last indexing error key': 'N/A'
+      },
+      memory: 0,
+      marked_deleted: 0,
+      direct_hnsw_insertions: 0,
+      flat_buffer_size: 0
+    }]);
+  });
+
+  it('transformReply keeps field statistics with RESP_TYPES.MAP: Map typeMapping', () => {
+    const ret = INFO.transformReply[2]([
+      'index_name', 'index',
+      'field statistics', [
+        ['identifier', 'n', 'attribute', 'n', 'Index Errors', [
+          'indexing failures', 1,
+          'last indexing error', 'Invalid numeric value',
+          'last indexing error key', 'doc:1'
+        ]]
+      ]
+    ] as unknown as Parameters<typeof INFO.transformReply[2]>[0], undefined, {
+      [RESP_TYPES.MAP]: Map
+    });
+
+    assert.deepStrictEqual(ret['field statistics'], [new Map<string, unknown>([
+      ['identifier', 'n'],
+      ['attribute', 'n'],
+      ['Index Errors', new Map<string, unknown>([
+        ['indexing failures', 1],
+        ['last indexing error', 'Invalid numeric value'],
+        ['last indexing error key', 'doc:1']
+      ])]
+    ])]);
+  });
+
+  for (const RESP of [2, 3] as const) {
+    testUtils.testWithClientIfVersionWithinRange([[8], 'LATEST'], `client.ft.info field statistics (RESP${RESP})`, async client => {
+      await client.ft.create('index', {
+        num: SCHEMA_FIELD_TYPE.NUMERIC
+      }, {
+        PREFIX: 'doc:'
+      });
+      await client.hSet('doc:1', 'num', 'not a number');
+
+      const ret = await client.ft.info('index');
+      assert.ok(Array.isArray(ret['field statistics']));
+      const [stat] = ret['field statistics'];
+      assert.equal(stat.identifier, 'num');
+      assert.equal(stat.attribute, 'num');
+      assert.equal(stat['Index Errors']['indexing failures'], 1);
+      assert.equal(stat['Index Errors']['last indexing error key'], 'doc:1');
+    }, {
+      ...GLOBAL.SERVERS.OPEN,
+      clientOptions: {
+        ...GLOBAL.SERVERS.OPEN.clientOptions,
+        RESP
+      }
+    });
+  }
+
   for (const RESP of [2, 3] as const) {
     testUtils.testWithClientIfVersionWithinRange([[8, 12], 'LATEST'], `client.ft.info number_of_admin_ops and index_total_internal (RESP${RESP})`, async client => {
       await client.ft.create('index', {

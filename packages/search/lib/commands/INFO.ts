@@ -24,6 +24,32 @@ export interface InfoAttributeReply extends RespType<
   Map<SimpleStringReply, SimpleStringReply | ArrayReply<SimpleStringReply>> | Array<SimpleStringReply | ArrayReply<SimpleStringReply>>
 > {}
 
+export interface InfoFieldIndexErrorsReply extends RespType<
+  RESP_TYPES['MAP'],
+  {
+    'indexing failures': NumberReply;
+    'last indexing error': BlobStringReply;
+    'last indexing error key': BlobStringReply;
+  },
+  Map<SimpleStringReply, NumberReply | BlobStringReply>,
+  Array<SimpleStringReply | NumberReply | BlobStringReply>
+> {}
+
+export interface InfoFieldStatisticsReply extends RespType<
+  RESP_TYPES['MAP'],
+  {
+    identifier: SimpleStringReply;
+    attribute: SimpleStringReply;
+    'Index Errors': InfoFieldIndexErrorsReply;
+    memory?: NumberReply;
+    marked_deleted?: NumberReply;
+    direct_hnsw_insertions?: NumberReply;
+    flat_buffer_size?: NumberReply;
+  },
+  Map<SimpleStringReply, SimpleStringReply | NumberReply | InfoFieldIndexErrorsReply>,
+  Array<SimpleStringReply | NumberReply | InfoFieldIndexErrorsReply>
+> {}
+
 export interface InfoReply {
   index_name: SimpleStringReply;
   index_options: ArrayReply<SimpleStringReply>;
@@ -92,6 +118,7 @@ export interface InfoReply {
     'last indexing error key': BlobStringReply;
     'background indexing status': BlobStringReply;
   };
+  'field statistics'?: Array<InfoFieldStatisticsReply>;
   stopwords_list?: ArrayReply<BlobStringReply> | TuplesReply<[NullReply]>;
 }
 
@@ -148,6 +175,21 @@ function transformV2Reply(reply: Array<unknown>, preserve?: unknown, typeMapping
         break;
       case 'Index Errors':
         ret[key] = myTransformFunc(reply[i+1] as ArrayReply<SimpleStringReply>) as never;
+        break;
+      case 'field statistics':
+        ret[key] = (reply[i+1] as Array<Array<unknown>>).map(stat => {
+          const tuples: Array<unknown> = [];
+          for (let j = 0; j < stat.length; j += 2) {
+            const value = stat[j + 1];
+            tuples.push(
+              stat[j],
+              (stat[j] as { toString(): string }).toString() === 'Index Errors' ?
+                myTransformFunc(value as ArrayReply<SimpleStringReply>) :
+                value
+            );
+          }
+          return myTransformFunc(tuples as unknown as ArrayReply<SimpleStringReply>);
+        }) as never;
         break;
       case 'gc_stats': {
         const innerRet = {} as unknown as InfoReply['gc_stats'];
