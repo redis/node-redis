@@ -547,7 +547,7 @@ console.log(res48); // >>> OK
 
 const res49 = await client.ts.info('hyg:1');
 console.log(res49.rules);
-// >>> [{ aggregationType: 'MIN', key: 'hyg:compacted', timeBucket: 3}]
+// >>> [{ aggregationType: 'MIN', key: 'hyg:compacted', timeBucket: 3, alignTimestamp: 0}]
 
 const res50 = await client.ts.info('hyg:compacted');
 console.log(res50.sourceKey); // >>> 'hyg:1'
@@ -557,7 +557,7 @@ assert.equal(res46, 'OK');
 assert.equal(res47, 'OK');
 assert.equal(res48, 'OK');
 assert.deepEqual(res49.rules, [
-  { aggregationType: 'MIN', key: 'hyg:compacted', timeBucket: 3}
+  { aggregationType: 'MIN', key: 'hyg:compacted', timeBucket: 3, alignTimestamp: 0}
 ]);
 assert.equal(res50.sourceKey, 'hyg:1');
 // REMOVE_END

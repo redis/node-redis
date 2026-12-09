@@ -13,6 +13,27 @@ describe('TS.INFO', () => {
         );
     });
 
+    describe('transformReply rules', () => {
+        const expected = [
+            { key: 'dst', timeBucket: 60000, aggregationType: 'AVG', alignTimestamp: 5000 },
+            { key: 'dst2', timeBucket: 10, aggregationType: 'COUNT', alignTimestamp: 0 }
+        ];
+
+        it('RESP2', () => {
+            const reply = INFO.transformReply[2]([
+                'rules', [['dst', 60000, 'AVG', 5000], ['dst2', 10, 'COUNT', 0]]
+            ] as unknown as Parameters<typeof INFO.transformReply[2]>[0]);
+            assert.deepEqual(reply.rules, expected);
+        });
+
+        it('RESP3', () => {
+            const reply = INFO.transformReply[3]({
+                rules: { dst: [60000, 'AVG', 5000], dst2: [10, 'COUNT', 0] }
+            } as unknown as Parameters<typeof INFO.transformReply[3]>[0]);
+            assert.deepEqual(reply.rules, expected);
+        });
+    });
+
     testUtils.testWithClient('client.ts.info', async client => {
         await Promise.all([
             client.ts.create('key', {
