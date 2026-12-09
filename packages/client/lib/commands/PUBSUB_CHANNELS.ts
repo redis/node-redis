@@ -6,7 +6,7 @@ export default {
   parseCommand(parser: CommandParser, pattern?: RedisArgument) {
     parser.push('PUBSUB', 'CHANNELS');
 
-    if (pattern) {
+    if (pattern !== undefined) {
       parser.push(pattern);
     }
   },
