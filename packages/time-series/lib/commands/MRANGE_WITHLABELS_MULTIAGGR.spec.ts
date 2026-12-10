@@ -57,7 +57,7 @@ describe('TS.MRANGE_WITHLABELS_MULTIAGGR', () => {
       [['key', [['label', 'value']], [[1000, '1', '2']]]] as never,
       undefined,
       { [RESP_TYPES.MAP]: Array }
-    ) as unknown as Array<[string, { labels: unknown }]>;
+    ) as unknown as [string, { labels: unknown }];
 
     assert.deepEqual(
       reply[1].labels,
