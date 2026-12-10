@@ -3,6 +3,7 @@ import testUtils, { GLOBAL } from '../test-utils';
 import MRANGE_WITHLABELS from './MRANGE_WITHLABELS';
 import { TIME_SERIES_AGGREGATION_TYPE } from './CREATERULE';
 import { parseArgs } from '@redis/client/lib/commands/generic-transformers';
+import { RESP_TYPES } from '@redis/client';
 
 describe('TS.MRANGE_WITHLABELS', () => {
   it('transformArguments', () => {
@@ -46,6 +47,32 @@ describe('TS.MRANGE_WITHLABELS', () => {
         'WITHLABELS',
         'FILTER', 'label=value'
       ]
+    );
+  });
+
+  it('transformReply maps labels with the MAP type mapping', () => {
+    const reply = MRANGE_WITHLABELS.transformReply[2](
+      [['key', [['label', 'value']], [[0, '1']]]] as never,
+      undefined,
+      { [RESP_TYPES.MAP]: Map }
+    ) as unknown as Map<string, { labels: unknown }>;
+
+    assert.deepEqual(
+      reply.get('key')?.labels,
+      new Map([['label', 'value']])
+    );
+  });
+
+  it('transformReply flattens labels with the ARRAY type mapping', () => {
+    const reply = MRANGE_WITHLABELS.transformReply[2](
+      [['key', [['label', 'value']], [[0, '1']]]] as never,
+      undefined,
+      { [RESP_TYPES.MAP]: Array }
+    ) as unknown as [string, { labels: unknown }];
+
+    assert.deepEqual(
+      reply[1].labels,
+      ['label', 'value']
     );
   });
 

@@ -1,5 +1,5 @@
 import { CommandParser } from '@redis/client/dist/lib/client/parser';
-import { Command, UnwrapReply, ArrayReply, BlobStringReply, Resp2Reply, MapReply, TuplesReply, TypeMapping, RedisArgument } from '@redis/client/dist/lib/RESP/types';
+import { Command, ArrayReply, BlobStringReply, Resp2Reply, MapReply, TuplesReply, TypeMapping, RedisArgument } from '@redis/client/dist/lib/RESP/types';
 import { RedisVariadicArgument } from '@redis/client/dist/lib/commands/generic-transformers';
 import {
   parseExcludeEmptyArgument,
@@ -7,7 +7,8 @@ import {
   resp3MapToValue,
   MultiAggregationSampleRawReply,
   Timestamp,
-  transformMultiAggregationSamplesReply
+  transformMultiAggregationSamplesReply,
+  transformRESP2Labels
 } from './helpers';
 import { TsMRangeMultiAggrOptions, parseRangeMultiArguments } from './RANGE_MULTIAGGR';
 import { parseFilterArgument } from './MGET';
@@ -65,17 +66,8 @@ export default {
   transformReply: {
     2(reply: TsMRangeWithLabelsMultiRawReply2, _?: unknown, typeMapping?: TypeMapping) {
       return resp2MapToValue(reply, ([_key, labels, samples]) => {
-        const unwrappedLabels = labels as unknown as UnwrapReply<typeof labels>;
-        // TODO: use Map type mapping for labels
-        const labelsObject: Record<string, BlobStringReply> = {};
-        for (const tuple of unwrappedLabels) {
-          const [key, value] = tuple as unknown as UnwrapReply<typeof tuple>;
-          const unwrappedKey = key as unknown as UnwrapReply<typeof key>;
-          labelsObject[unwrappedKey.toString()] = value;
-        }
-
         return {
-          labels: labelsObject,
+          labels: transformRESP2Labels(labels, typeMapping),
           samples: transformMultiAggregationSamplesReply[2](samples)
         };
       }, typeMapping);
