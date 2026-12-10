@@ -98,7 +98,8 @@ The sentinel object is an `EventEmitter` and emits the following lifecycle event
 | `ready`        | The sentinel has discovered the topology and is ready to accept commands (`isReady` becomes `true`) | _No arguments_     |
 | `reconnecting` | The monitored master actually changed, so the sentinel is reconfiguring and momentarily not ready (`isReady` becomes `false`). Not emitted for routine topology scans that change nothing. | _No arguments_     |
 | `end`          | The connection has been closed via `close()` or `destroy()` (`isOpen` becomes `false`)              | _No arguments_     |
-| `error`        | An error on the sentinel itself (e.g. topology discovery failed, or a `ready`/`reconnecting` listener threw). Errors from the underlying master/replica/sentinel clients are included here **only when** [`passthroughClientErrorEvents: true`](#createsentinel-configuration); otherwise they are not surfaced on the sentinel object. May be a formatted string rather than an `Error`. | `(error: Error \| string)` |
+| `error`        | An error on the sentinel itself (e.g. topology discovery failed, or a `ready`/`reconnecting` listener threw). Errors from the underlying master/replica/sentinel clients are included here **only when** [`passthroughClientErrorEvents: true`](#createsentinel-configuration); otherwise they are not emitted as `error`. May be a formatted string rather than an `Error`. | `(error: Error \| string)` |
+| `client-error` | An underlying master, replica, or Sentinel client emitted an error. This event does not require `passthroughClientErrorEvents`. | `(event: ClientErrorEvent)` |
 | `topology-change` | The monitored topology changed (master/replica added, removed, or promoted)                      | `(event: RedisSentinelEvent)` |
 
 ```javascript
@@ -111,6 +112,8 @@ sentinel
 ```
 
 > :warning: You **MUST** listen to `error` events. Without at least one `error` listener, an emitted error is thrown and crashes the process.
+
+The `client-error` payload includes `type` (`MASTER`, `REPLICA`, or `SENTINEL`), `node`, and `error`. Listening for `client-error` does not replace the `error` listener.
 
 **Divergence from the standalone client:** these events track the sentinel facade's own state, not the sockets of the individual master/replica node clients. `reconnecting` is emitted only when the monitored master actually changes (a failover) — routine periodic topology scans that find no change are silent — and `ready` is re-emitted once the new master is connected; the per-socket reconnect churn of the underlying node clients is not surfaced. Because the sentinel abstracts failover away, a `connect`/`ready` pair is emitted once on the initial `connect()`, and `end` fires at most once even if `close()` and `destroy()` are both called. Also note that `connect` marks the start of the connection attempt (not an established socket), so a `connect()` that fails emits `connect` followed by `end` before rejecting — whereas the standalone client emits `connect` only once the socket is established: a standalone `connect()` that never reaches the server emits nothing, though it still emits `connect` before rejecting when the socket connects but initialization (e.g. authentication) fails afterwards.
 
