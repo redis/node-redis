@@ -43,7 +43,7 @@ await client.pSubscribe('channe*', listener);
 await client.sSubscribe('channel', listener);
 ```
 
-> ⚠️ Subscribing to the same channel more than once will create multiple listeners, each of which will be called when a message is received.
+> Subscribing to the same channel with different callbacks registers each callback. Subscribing again with the same callback and the same buffer mode does not register it twice.
 
 ## Publishing
 
