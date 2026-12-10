@@ -37,10 +37,16 @@ await cluster.close();
 | keyPrefix              |         | Prefix prepended to every key sent to Redis (ioredis-compatible). See [Key Prefixing](./client-configuration.md#key-prefixing).                                                                                                                     |
 | commandOptions         |         | Default [Command Options](./command-options.md) (e.g. `timeout`, `typeMapping`) for commands executed on the cluster                                                                                                                                |
 | clientSideCache        |         | Client Side Caching configuration for the cluster (RESP3 only; shared across cluster nodes). See [V5 docs](./v5.md#client-side-caching)                                                                                                              |
-| topologyRefreshOnReconnectionAttemptStrategy | `5000` | Delay in ms after a node reconnection attempt (a node that never connected counts too) before background cluster topology refreshes are triggered. Also enables re-picking the dedicated pub/sub node off an unreachable node during topology refresh. Set to `false` or `0` to disable (no background refresh or pub/sub re-pick), or provide a dynamic strategy function |
+| topologyRefreshOnReconnectionAttemptStrategy | `5000` | Minimum delay in milliseconds before a later reconnection attempt can trigger a [cluster topology refresh](#topology-refresh-during-reconnection). Set to `false` or `0` to disable. |
 | modules                |         | Included [Redis Modules](../README.md#packages)                                                                                                                                                                                                                                                                     |
 | scripts                |         | Script definitions (see [Lua Scripts](./programmability.md#lua-scripts))                                                                                                                                                                                                                                                    |
 | functions              |         | Function definitions (see [Functions](./programmability.md#functions))                                                                                                                                                                                                                                                      |
+
+### Topology refresh during reconnection
+
+`topologyRefreshOnReconnectionAttemptStrategy` is not a polling interval. The cluster client checks the elapsed time when a node attempts to reconnect, including nodes that have never connected. With the default `5000`, the first attempt starts the clock; a later attempt can trigger a background topology refresh once at least five seconds have elapsed. The refresh can also move the dedicated Pub/Sub connection off an unreachable node.
+
+Set the option to `false` or `0` to disable reconnect-triggered refreshes. A callback receives the timestamp at which the current wait started (the first reconnection attempt, or the last refresh that this option triggered) and can return a delay in milliseconds, or `false`, `0`, or `undefined` to skip the refresh. This option does not change how the client handles `MOVED` replies.
 
 ## Usage
 
