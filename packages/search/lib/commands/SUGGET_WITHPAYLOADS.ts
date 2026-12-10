@@ -7,18 +7,18 @@ export default {
     SUGGET.parseCommand(...args);
     args[0].push('WITHPAYLOADS');
   },
-  transformReply(reply: NullReply | UnwrapReply<ArrayReply<BlobStringReply>>) {
+  transformReply(reply: NullReply | UnwrapReply<ArrayReply<BlobStringReply | NullReply>>) {
     if (isNullReply(reply)) return null;
 
     const transformedReply: Array<{
       suggestion: BlobStringReply;
-      payload: BlobStringReply;
+      payload: BlobStringReply | NullReply;
     }> = new Array(reply.length / 2);
     let replyIndex = 0,
       arrIndex = 0;
     while (replyIndex < reply.length) {
       transformedReply[arrIndex++] = {
-        suggestion: reply[replyIndex++],
+        suggestion: reply[replyIndex++] as BlobStringReply,
         payload: reply[replyIndex++]
       };
     }
