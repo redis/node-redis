@@ -370,7 +370,9 @@ function transformSearchReplyResp3(
   preserve?: any,
   typeMapping?: TypeMapping
 ): SearchReply {
-  if (Array.isArray(rawReply)) {
+  // A legacy array starts with the hit count (possibly mapped to a string).
+  // A RESP3 map decoded as an Array starts with a field name instead.
+  if (Array.isArray(rawReply) && Number.isInteger(Number(rawReply[0]))) {
     return transformSearchReplyResp2(rawReply as SearchRawReply, preserve, typeMapping);
   }
 
