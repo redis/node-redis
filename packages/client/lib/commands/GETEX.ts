@@ -38,9 +38,11 @@ export type GetExOptions = {
 };
 
 export default {
-  parseCommand(parser: CommandParser, key: RedisArgument, options: GetExOptions) {
+  parseCommand(parser: CommandParser, key: RedisArgument, options?: GetExOptions) {
     parser.push('GETEX');
     parser.pushKey(key);
+
+    if (options === undefined) return;
 
     if ('type' in options) {
       switch (options.type) {
