@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "./dist"
+  },
+  "include": [
+    "./lib/**/*.ts",
+    "./index.ts"
+  ],
+  "exclude": [
+    "./lib/**/*.spec.ts",
+    "./lib/test-utils.ts",
+  ],
+  "typedocOptions": {
+    "entryPoints": [
+      "./lib"
+    ],
+    "entryPointStrategy": "expand",
+    "out": "../../documentation/okta"
+  }
+}

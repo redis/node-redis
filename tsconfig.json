@@ -23,6 +23,9 @@
       "path": "./packages/entraid"
     },
     {
+      "path": "./packages/okta"
+    },
+    {
       "path": "./packages/redis"
     }
   ]

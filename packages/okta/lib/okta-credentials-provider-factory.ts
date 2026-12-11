@@ -1,0 +1,317 @@
+import { RetryPolicy, TokenManager, TokenManagerConfig, ReAuthenticationError, BasicAuth } from '@redis/client/dist/lib/authx';
+import { OktaCredentialsProvider, SUB_CREDENTIALS_MAPPER } from './okta-credentials-provider';
+import { OktaIdentityProvider, OktaToken } from './okta-identity-provider';
+
+/**
+ * The Okta SDK is published as ES modules only, and this package is CommonJS, so the SDK is
+ * loaded with a dynamic import the first time it is needed.
+ */
+type OktaSdk = {
+  foundation: typeof import('@okta/auth-foundation', { with: { 'resolution-mode': 'import' } });
+  flows: typeof import('@okta/oauth2-flows', { with: { 'resolution-mode': 'import' } });
+};
+
+let sdk: Promise<OktaSdk> | undefined;
+
+function loadOktaSdk(): Promise<OktaSdk> {
+  sdk ??= Promise.all([
+    import('@okta/auth-foundation'),
+    import('@okta/oauth2-flows')
+  ]).then(([foundation, flows]) => ({ foundation, flows }));
+  // a failed load must not be cached
+  sdk.catch(() => { sdk = undefined; });
+  return sdk;
+}
+
+/**
+ * This class is used to create credentials providers for different types of authentication flows.
+ */
+export class OktaCredentialsProviderFactory {
+
+  /**
+   * This method is used to create a credentials provider for the Authorization Code Flow with PKCE:
+   * a person signs in to Okta in a browser, and the access token is renewed with the refresh token.
+   *
+   * 1. Call `getAuthCodeUrl()` and send the user's browser to the returned URL.
+   * 2. Okta redirects the browser back to `redirectUri` with `code` and `state` in the query.
+   * 3. Pass that full URL to `createCredentialsProvider()`.
+   *
+   * The PKCE verifier, `state` and `nonce` of a sign-in are kept by the Okta SDK between step 1 and
+   * step 3, in memory by default (`AuthTransaction.storage` of `@okta/oauth2-flows`). Both steps
+   * must therefore run in the same process unless that storage is replaced.
+   *
+   * @param params
+   */
+  static createForAuthorizationCodeWithPKCE(
+    params: AuthCodePKCEParams
+  ): {
+    getAuthCodeUrl: () => Promise<string>;
+    createCredentialsProvider: (
+      params: AuthCodeRedirectParams
+    ) => OktaCredentialsProvider;
+  } {
+
+    const scopes = [...new Set([...(params.scopes ?? []), ...REQUIRED_SCOPES])];
+
+    const authFlow = OktaFlowHelper.create({
+      issuer: params.issuer,
+      clientId: params.clientId,
+      redirectUri: params.redirectUri,
+      scopes
+    });
+
+    return {
+      getAuthCodeUrl: () => authFlow.getAuthCodeUrl(),
+      createCredentialsProvider: (redirectParams) => {
+
+        // The token of the initial sign-in, then of the latest renewal.
+        // Its refresh token is used for the next renewal.
+        let currentToken: OktaToken | null = null;
+
+        const idp = new OktaIdentityProvider(
+          async () => {
+            currentToken = currentToken === null ?
+              await authFlow.acquireTokenByRedirect(redirectParams.redirectUrl) :
+              await authFlow.refreshToken(currentToken);
+            return currentToken;
+          }
+        );
+        const tm = new TokenManager(idp, params.tokenManagerConfig);
+        return new OktaCredentialsProvider(tm, idp, {
+          onReAuthenticationError: params.onReAuthenticationError,
+          credentialsMapper: params.credentialsMapper ?? SUB_CREDENTIALS_MAPPER,
+          onRetryableError: params.onRetryableError
+        });
+      }
+    };
+  }
+
+  /**
+   * This method is used to create a credentials provider from a refresh token that was issued
+   * earlier, for example by a one-time sign-in. No browser is involved: the first access token
+   * and every renewal are obtained with the refresh token.
+   *
+   * The refresh token must have been issued to `clientId` by `issuer`, and `scopes` must be within
+   * the scopes it was granted. The default is `openid offline_access`.
+   *
+   * If the Okta application rotates refresh tokens, each refresh token works once. Use
+   * `onRefreshTokenChange` to store the new one, otherwise the stored token is of no use after
+   * the first renewal.
+   *
+   * @param params
+   */
+  static createForRefreshToken(
+    params: RefreshTokenParams
+  ): OktaCredentialsProvider {
+    const authFlow = OktaFlowHelper.create({
+      issuer: params.issuer,
+      clientId: params.clientId,
+      scopes: params.scopes
+    });
+
+    let refreshToken = params.refreshToken;
+
+    const idp = new OktaIdentityProvider(
+      async () => {
+        const token = await authFlow.acquireTokenByRefreshToken(refreshToken);
+        // Okta leaves the refresh token out of the reply when it is not rotated
+        if (token.refreshToken && token.refreshToken !== refreshToken) {
+          refreshToken = token.refreshToken;
+          params.onRefreshTokenChange?.(refreshToken);
+        }
+        return token;
+      }
+    );
+
+    return new OktaCredentialsProvider(new TokenManager(idp, params.tokenManagerConfig), idp, {
+      onReAuthenticationError: params.onReAuthenticationError,
+      credentialsMapper: params.credentialsMapper ?? SUB_CREDENTIALS_MAPPER,
+      onRetryableError: params.onRetryableError
+    });
+  }
+
+}
+
+/**
+ * `offline_access` makes Okta return a refresh token, which is needed to renew the access token.
+ */
+const REQUIRED_SCOPES = ['openid', 'offline_access'];
+
+export type CredentialParams = {
+  /**
+   * The issuer URL of the Okta authorization server, for example
+   * `https://example.okta.com/oauth2/default`.
+   */
+  issuer: string;
+  clientId: string;
+  scopes?: string[];
+
+  tokenManagerConfig: TokenManagerConfig
+  onReAuthenticationError?: (error: ReAuthenticationError) => void
+  credentialsMapper?: (token: OktaToken) => BasicAuth
+  onRetryableError?: (error: string) => void
+}
+
+export type AuthCodePKCEParams = CredentialParams & {
+  redirectUri: string;
+};
+
+export type RefreshTokenParams = CredentialParams & {
+  refreshToken: string;
+  /**
+   * Called with the new refresh token when Okta replaces the one in use (refresh token rotation).
+   */
+  onRefreshTokenChange?: (refreshToken: string) => void;
+};
+
+export type AuthCodeRedirectParams = {
+  /**
+   * The full URL Okta redirected the browser to, with `code` and `state` in the query.
+   */
+  redirectUrl: string;
+}
+
+/**
+ * The most important part of the RetryPolicy is the `isRetryable` function. This function is used to determine if a request should be retried based
+ * on the error returned from the identity provider. The default is to retry on network errors only.
+ */
+export const DEFAULT_RETRY_POLICY: RetryPolicy = {
+  // currently only retry on network errors
+  isRetryable: (error: unknown) => isNetworkError(error),
+  maxAttempts: 10,
+  initialDelayMs: 100,
+  maxDelayMs: 100000,
+  backoffMultiplier: 2,
+  jitterPercentage: 0.1
+};
+
+export const DEFAULT_TOKEN_MANAGER_CONFIG: TokenManagerConfig = {
+  retry: DEFAULT_RETRY_POLICY,
+  expirationRefreshRatio: 0.7 // Refresh token when 70% of the token has expired
+}
+
+/**
+ * The Okta SDK sends its requests with `fetch`. In Node a request that could not be sent fails with
+ * a `TypeError` whose message is `fetch failed`; the SDK passes that error through unchanged.
+ * The SDK's own network error (`APIClientError`, "Network failure: ...") is covered as well.
+ */
+function isNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (error instanceof TypeError && error.message === 'fetch failed') ||
+    (error.name === 'APIClientError' && error.message.startsWith('Network failure'));
+}
+
+/**
+ * This class wraps the `OAuth2Client` and `AuthorizationCodeFlow` of the Okta SDK for the flows
+ * of `OktaCredentialsProviderFactory`.
+ */
+export class OktaFlowHelper {
+  #client: Promise<InstanceType<OktaSdk['foundation']['OAuth2Client']>> | undefined;
+
+  private constructor(
+    readonly issuer: string,
+    readonly clientId: string,
+    readonly scopes: string[],
+    readonly redirectUri: string | undefined,
+    readonly allowHTTP: boolean
+  ) {}
+
+  #getClient() {
+    this.#client ??= loadOktaSdk().then(({ foundation }) => new foundation.OAuth2Client({
+      baseURL: this.issuer,
+      clientId: this.clientId,
+      scopes: this.scopes,
+      allowHTTP: this.allowHTTP
+    }));
+    this.#client.catch(() => { this.#client = undefined; });
+    return this.#client;
+  }
+
+  #getRedirectUri(): string {
+    if (this.redirectUri === undefined) {
+      throw new Error('A redirectUri is required for the Authorization Code Flow');
+    }
+    return this.redirectUri;
+  }
+
+  /**
+   * Starts a sign-in and returns the URL of Okta's sign-in page for it.
+   */
+  async getAuthCodeUrl(): Promise<string> {
+    const redirectUri = this.#getRedirectUri();
+    const { foundation, flows } = await loadOktaSdk();
+    const client = await this.#getClient();
+
+    const { challenge, method, verifier } = await foundation.PKCE.generate();
+    const state = foundation.randomBytes();
+    const nonce = foundation.randomBytes();
+
+    // One flow object per sign-in: a flow object tracks a single sign-in at a time.
+    const flow = new flows.AuthorizationCodeFlow(client, { redirectUri });
+    const url = await flow.start({}, { state, nonce, verifier, pkce: { challenge, method } });
+
+    // `start()` does not store the sign-in, and `resume()` looks it up by `state`.
+    await new flows.AuthTransaction({ state, nonce, verifier, redirectUri: flow.redirectUri }).save();
+
+    return url.href;
+  }
+
+  /**
+   * Exchanges the authorization code in the redirect URL for tokens.
+   */
+  async acquireTokenByRedirect(redirectUrl: string): Promise<OktaToken> {
+    const redirectUri = this.#getRedirectUri();
+    const { flows } = await loadOktaSdk();
+    const client = await this.#getClient();
+
+    const flow = new flows.AuthorizationCodeFlow(client, { redirectUri });
+    const { token } = await flow.resume(redirectUrl);
+    return token;
+  }
+
+  /**
+   * Gets a new access token with the refresh token of `token`.
+   */
+  async refreshToken(token: OktaToken): Promise<OktaToken> {
+    const { foundation } = await loadOktaSdk();
+    const client = await this.#getClient();
+
+    const result = await client.refresh(token);
+    if (foundation.isOAuth2ErrorResponse(result)) {
+      throw new foundation.OAuth2Error(result);
+    }
+    return result;
+  }
+
+  /**
+   * Gets an access token with a refresh token that was issued earlier, for the scopes of this
+   * helper.
+   */
+  async acquireTokenByRefreshToken(refreshToken: string): Promise<OktaToken> {
+    const { foundation } = await loadOktaSdk();
+    const client = await this.#getClient();
+
+    return foundation.Token.from(refreshToken, client);
+  }
+
+  static create(params: {
+    issuer: string;
+    clientId: string;
+    redirectUri?: string;
+    scopes?: string[];
+    /**
+     * TEST ONLY. Allows an `http://` issuer, so that tests can run against a local mock identity
+     * provider. Okta issuers are always `https://`; do not set this in an application.
+     * @internal
+     */
+    allowHTTP?: boolean;
+  }): OktaFlowHelper {
+    return new OktaFlowHelper(
+      params.issuer,
+      params.clientId,
+      params.scopes ?? REQUIRED_SCOPES,
+      params.redirectUri,
+      params.allowHTTP ?? false
+    );
+  }
+}
