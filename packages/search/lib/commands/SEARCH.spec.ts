@@ -777,6 +777,18 @@ describe('FT.SEARCH', () => {
 
     }, GLOBAL.SERVERS.OPEN);
 
+    testUtils.testWithClient('parses RESP3 maps decoded as flat arrays', async client => {
+      await client.ft.create('index', { title: 'TEXT' });
+      await client.hSet('doc:1', 'title', 'hello world');
+
+      const mapped = client.withTypeMapping({ [RESP_TYPES.MAP]: Array });
+      assert.deepEqual(await mapped.ft.search('index', 'hello'), {
+        total: 1,
+        documents: [{ id: 'doc:1', value: { title: 'hello world' } }],
+        warnings: []
+      });
+    }, GLOBAL.SERVERS.OPEN);
+
     testUtils.testWithClient('WITHSORTKEYS honors BLOB_STRING', async client => {
       await Promise.all([
         client.ft.create('index', { field: { type: 'TEXT', SORTABLE: true } }),
