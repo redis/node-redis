@@ -116,4 +116,64 @@ describe('PROFILE AGGREGATE', () => {
     assert.ok(Array.isArray(normalizedRes.profile));
     assert.equal(normalizedRes.profile[0], 'Shards');
   }, GLOBAL.SERVERS.OPEN_3);
+
+  describe('transformReply', () => {
+    it('RESP2 normalizes the profile payload like RESP3', () => {
+      const legacyProfileResp2 = [
+        'Total profile time', '0.001',
+        'Parsing time', '0.0001',
+        'Pipeline creation time', '0.0002',
+        'Warning', [],
+        'Iterators profile', [['Type', 'WILDCARD', 'Time', '0.001', 'Counter', 1]],
+        'Result processors profile', [['Type', 'Index', 'Time', '0.001', 'Counter', 1]]
+      ];
+
+      const reply = PROFILE_AGGREGATE.transformReply[2]([
+        [1, ['k', 'v']],
+        legacyProfileResp2
+      ] as unknown as Parameters<typeof PROFILE_AGGREGATE.transformReply[2]>[0]);
+
+      assert.deepEqual(reply, {
+        results: { total: 1, results: [{ k: 'v' }], warnings: [] },
+        profile: [
+          ['Total profile time', '0.001'],
+          ['Parsing time', '0.0001'],
+          ['Pipeline creation time', '0.0002'],
+          ['Warning', []],
+          ['Iterators profile', ['Type', 'WILDCARD', 'Time', '0.001', 'Counter', 1]],
+          ['Result processors profile', ['Type', 'Index', 'Time', '0.001', 'Counter', 1]]
+        ]
+      });
+    });
+
+    it('RESP2 profile deep-equals the RESP3 profile for the same data', () => {
+      const legacyProfileMap = new Map<string, unknown>([
+        ['Total profile time', '0.001'],
+        ['Parsing time', '0.0001'],
+        ['Pipeline creation time', '0.0002'],
+        ['Warning', []],
+        ['Iterators profile', [new Map([['Type', 'WILDCARD'], ['Time', '0.001'], ['Counter', 1]])]],
+        ['Result processors profile', [new Map([['Type', 'Index'], ['Time', '0.001'], ['Counter', 1]])]]
+      ]);
+
+      const resp2 = PROFILE_AGGREGATE.transformReply[2]([
+        [1, ['k', 'v']],
+        [
+          'Total profile time', '0.001',
+          'Parsing time', '0.0001',
+          'Pipeline creation time', '0.0002',
+          'Warning', [],
+          'Iterators profile', [['Type', 'WILDCARD', 'Time', '0.001', 'Counter', 1]],
+          'Result processors profile', [['Type', 'Index', 'Time', '0.001', 'Counter', 1]]
+        ]
+      ] as unknown as Parameters<typeof PROFILE_AGGREGATE.transformReply[2]>[0]);
+
+      const resp3 = PROFILE_AGGREGATE.transformReply[3](new Map([
+        ['Results', new Map([['total_results', 1], ['results', [new Map([['k', 'v']])]]])],
+        ['Profile', legacyProfileMap]
+      ]) as unknown as Parameters<typeof PROFILE_AGGREGATE.transformReply[3]>[0]);
+
+      assert.deepEqual(resp2, resp3);
+    });
+  });
 });

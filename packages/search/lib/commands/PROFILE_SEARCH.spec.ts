@@ -127,4 +127,64 @@ describe('PROFILE SEARCH', () => {
     assert.strictEqual(typeof results.documents[0].score, 'number');
   }, GLOBAL.SERVERS.OPEN);
 
+  describe('transformReply', () => {
+    it('RESP2 normalizes the profile payload like RESP3', () => {
+      const legacyProfileResp2 = [
+        'Total profile time', '0.001',
+        'Parsing time', '0.0001',
+        'Pipeline creation time', '0.0002',
+        'Warning', [],
+        'Iterators profile', [['Type', 'WILDCARD', 'Time', '0.001', 'Counter', 1]],
+        'Result processors profile', [['Type', 'Index', 'Time', '0.001', 'Counter', 1]]
+      ];
+
+      const reply = PROFILE_SEARCH.transformReply[2]([
+        [0],
+        legacyProfileResp2
+      ] as unknown as Parameters<typeof PROFILE_SEARCH.transformReply[2]>[0]);
+
+      assert.deepEqual(reply, {
+        results: { total: 0, documents: [], warnings: [] },
+        profile: [
+          ['Total profile time', '0.001'],
+          ['Parsing time', '0.0001'],
+          ['Pipeline creation time', '0.0002'],
+          ['Warning', []],
+          ['Iterators profile', ['Type', 'WILDCARD', 'Time', '0.001', 'Counter', 1]],
+          ['Result processors profile', ['Type', 'Index', 'Time', '0.001', 'Counter', 1]]
+        ]
+      });
+    });
+
+    it('RESP2 profile deep-equals the RESP3 profile for the same data', () => {
+      const legacyProfileMap = new Map<string, unknown>([
+        ['Total profile time', '0.001'],
+        ['Parsing time', '0.0001'],
+        ['Pipeline creation time', '0.0002'],
+        ['Warning', []],
+        ['Iterators profile', [new Map([['Type', 'WILDCARD'], ['Time', '0.001'], ['Counter', 1]])]],
+        ['Result processors profile', [new Map([['Type', 'Index'], ['Time', '0.001'], ['Counter', 1]])]]
+      ]);
+
+      const resp2 = PROFILE_SEARCH.transformReply[2]([
+        [0],
+        [
+          'Total profile time', '0.001',
+          'Parsing time', '0.0001',
+          'Pipeline creation time', '0.0002',
+          'Warning', [],
+          'Iterators profile', [['Type', 'WILDCARD', 'Time', '0.001', 'Counter', 1]],
+          'Result processors profile', [['Type', 'Index', 'Time', '0.001', 'Counter', 1]]
+        ]
+      ] as unknown as Parameters<typeof PROFILE_SEARCH.transformReply[2]>[0]);
+
+      const resp3 = PROFILE_SEARCH.transformReply[3](new Map([
+        ['Results', [0]],
+        ['Profile', legacyProfileMap]
+      ]) as unknown as Parameters<typeof PROFILE_SEARCH.transformReply[3]>[0]);
+
+      assert.deepEqual(resp2, resp3);
+    });
+  });
+
 });
