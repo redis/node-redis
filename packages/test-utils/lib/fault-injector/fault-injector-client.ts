@@ -122,7 +122,7 @@ export class FaultInjectorClient implements IFaultInjectorClient {
       const action = await this.getActionStatus<ActionStatus>(actionId);
 
       if (action.status === "failed") {
-        throw new Error(
+        throw new ActionFailedError(
           `Action id: ${actionId} failed! Error: ${action.error}`
         );
       }
@@ -228,7 +228,10 @@ export class FaultInjectorClient implements IFaultInjectorClient {
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
-        throw new Error(text ? `HTTP ${response.status} - ${text}` : `HTTP ${response.status}`);
+        throw new HttpStatusError(
+          response.status,
+          text ? `HTTP ${response.status} - ${text}` : `HTTP ${response.status}`
+        );
       }
 
       try {
@@ -285,11 +288,13 @@ export class FaultInjectorClient implements IFaultInjectorClient {
    * Creates a new database.
    * @param clusterIndex The index of the cluster
    * @param databaseConfig The database configuration
+   * @param options Poll interval and max wait time
    * @throws {Error} When the HTTP request fails or response cannot be parsed as JSON
    */
   public async createAndSelectDatabase(
     databaseConfig: CreateDatabaseConfig,
-    clusterIndex: number = 0
+    clusterIndex: number = 0,
+    options?: TriggerActionOptions
   ) {
     dbg('createDatabase: cluster', clusterIndex);
     const action = await this.triggerAction({
@@ -298,7 +303,7 @@ export class FaultInjectorClient implements IFaultInjectorClient {
         cluster_index: clusterIndex,
         database_config: databaseConfig,
       },
-    });
+    }, options);
 
     const dbConfig =
       typeof action.output === "object"
@@ -607,6 +612,16 @@ export class FaultInjectorClient implements IFaultInjectorClient {
     }, waitOptions);
   }
 
+}
+
+/** The fault injector reported that an action ran and failed. */
+export class ActionFailedError extends Error {}
+
+/** The fault injector answered a request with an HTTP error status. */
+export class HttpStatusError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
 }
 
 // The blocking multi-db routes create or delete databases; a CRDB can take many minutes.

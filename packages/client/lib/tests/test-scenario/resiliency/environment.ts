@@ -1,8 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  ActionFailedError,
   CreateDatabaseConfigType,
   FaultInjectorClient,
   getCreateDatabaseConfig,
+  HttpStatusError,
   StandaloneEffect
 } from "@redis/test-utils/lib/fault-injector";
 import type { Effect } from "./matrix";
@@ -95,13 +97,17 @@ export async function provision(effect: Effect): Promise<ScenarioEnvironment | s
 }
 
 // After a fault, the cluster refuses to create or delete a database until its
-// nodes are healthy again.
+// nodes are healthy again. Only a failure the fault injector reported is tried
+// again: after a timeout the first attempt can still finish, and a second
+// create would then leave a database that no test removes.
 async function whileClusterHeals<T>(run: () => Promise<T>): Promise<T> {
   for (const giveUpAt = Date.now() + CLUSTER_HEAL_LIMIT_MS; ; await sleep(10_000)) {
     try {
       return await run();
     } catch (error) {
-      if (Date.now() > giveUpAt) throw error;
+      const reported = error instanceof ActionFailedError ||
+        (error instanceof HttpStatusError && error.status >= 500);
+      if (!reported || Date.now() > giveUpAt) throw error;
     }
   }
 }
@@ -115,7 +121,9 @@ const VARIANTS: Record<
     const dbconfig = trigger?.requirements[0]?.dbconfig;
     if (!dbconfig) return noTrigger(effect);
 
-    const database = await faultInjector.createAndSelectDatabase({ ...dbconfig, name: databaseName() });
+    const database = await faultInjector.createAndSelectDatabase(
+      { ...dbconfig, name: databaseName() }, 0, ACTION_WAIT
+    );
     return environment({
       connection: database,
       trigger: trigger.name,
@@ -164,7 +172,7 @@ const VARIANTS: Record<
     }
 
     const database = await faultInjector.createAndSelectDatabase(
-      getCreateDatabaseConfig(CreateDatabaseConfigType.STANDALONE, databaseName())
+      getCreateDatabaseConfig(CreateDatabaseConfigType.STANDALONE, databaseName()), 0, ACTION_WAIT
     );
     let startOwed = false;
     let blocked = false;
