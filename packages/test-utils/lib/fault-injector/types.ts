@@ -17,7 +17,8 @@ export type ActionType =
   | "delete_database"
   | "create_database"
   | "slot_migrate"
-  | "reset_cluster";
+  | "reset_cluster"
+  | "wait_for_database_active";
 
 export interface ActionRequest {
   type: ActionType;
@@ -139,4 +140,43 @@ export interface MultiDbSetup {
   crdb_guid: string | null;
   db_name: string;
   instances: MultiDbInstance[];
+}
+
+/** A client-visible effect of a topology change on a standalone database. */
+export type StandaloneEffect =
+  | "data_movement_conn_drop"
+  | "data_movement_no_conn_drop"
+  | "conn_drop"
+  | "dns_resolution_change";
+
+/** A server-side action that causes a {@link StandaloneEffect}. */
+export interface StandaloneTrigger {
+  /** The name to pass to the setup and trigger routes. */
+  name: string;
+  description: string;
+  /** The database shapes the trigger can run on. The index of an entry is its variant index. */
+  requirements: Array<{ config: string; dbconfig: unknown }>;
+}
+
+/** A database the fault injector created for one {@link StandaloneEffect} and trigger. */
+export interface StandaloneSetup {
+  setup_id: string;
+  /** Always a string here; the fault injector may send a number. */
+  bdb_id: string;
+  effect: StandaloneEffect;
+  trigger: string;
+  cluster_index: number;
+  db_name: string;
+  /** `redis://` or `rediss://` URLs of the database. */
+  endpoints: string[];
+  password: string;
+  tls: boolean;
+}
+
+/** Options of the proxy and network failure actions. */
+export interface FailureActionOptions extends TriggerActionOptions {
+  /** The database to act on. Default: the selected database. */
+  bdbId?: string | number;
+  /** Default: `0`. */
+  clusterIndex?: number;
 }
