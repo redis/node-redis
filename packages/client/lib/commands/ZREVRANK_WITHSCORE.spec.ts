@@ -13,6 +13,27 @@ describe('ZREVRANK WITHSCORE', () => {
     );
   });
 
+  testUtils.testWithClient('zRevRankWithScore - infinite scores on RESP2', async client => {
+    await client.zAdd('key', [
+      { value: 'low', score: -Infinity },
+      { value: 'high', score: Infinity }
+    ]);
+
+    assert.deepEqual(
+      await client.zRevRankWithScore('key', 'low'),
+      { rank: 1, score: -Infinity }
+    );
+    assert.deepEqual(
+      await client.zRevRankWithScore('key', 'high'),
+      { rank: 0, score: Infinity }
+    );
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: {
+      RESP: 2
+    }
+  });
+
   testUtils.testAll('zRevRankWithScore - null', async client => {
     assert.equal(
       await client.zRevRankWithScore('key', 'member'),
