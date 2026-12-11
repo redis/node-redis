@@ -11,6 +11,16 @@ describe('FT.SUGGET WITHSCORES WITHPAYLOADS', () => {
     );
   });
 
+  it('preserves a missing suggestion payload under RESP2 and RESP3', () => {
+    const transform = SUGGET_WITHSCORES_WITHPAYLOADS.transformReply;
+    const resp2 = ['suggestion', '1', null] as unknown as Parameters<typeof transform[2]>[0];
+    const resp3 = ['suggestion', 1, null] as unknown as Parameters<typeof transform[3]>[0];
+    const expected = [{ suggestion: 'suggestion', score: 1, payload: null }];
+
+    assert.deepEqual(transform[2](resp2), expected);
+    assert.deepEqual(transform[3](resp3), expected);
+  });
+
   describe('client.ft.sugGetWithScoresWithPayloads', () => {
     testUtils.testWithClientIfVersionWithinRange([[8], 'LATEST'], 'null', async client => {
       assert.deepStrictEqual(

@@ -11,6 +11,15 @@ describe('FT.SUGGET WITHPAYLOADS', () => {
     );
   });
 
+  it('preserves a missing suggestion payload', () => {
+    const reply = ['suggestion', null] as unknown as Parameters<typeof SUGGET_WITHPAYLOADS.transformReply>[0];
+
+    assert.deepEqual(SUGGET_WITHPAYLOADS.transformReply(reply), [{
+      suggestion: 'suggestion',
+      payload: null
+    }]);
+  });
+
   testUtils.testWithClientIfVersionWithinRange([[8], 'LATEST'], 'null', async client => {
     assert.deepStrictEqual(
       await client.ft.sugGetWithPayloads('key', 'prefix'),
