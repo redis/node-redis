@@ -6,6 +6,7 @@ import {
   ProfileRawReplyResp2,
   ProfileReplyResp2,
   extractProfileResultsReply,
+  normalizeProfilePayload,
   transformProfileReply
 } from './PROFILE_SEARCH';
 
@@ -39,7 +40,7 @@ export default {
     ): ProfileReplyResp2 => {
       return {
         results: AGGREGATE.transformReply[2](reply[0], preserve, typeMapping),
-        profile: reply[1]
+        profile: normalizeProfilePayload(reply[1])
       }
     },
     3: (

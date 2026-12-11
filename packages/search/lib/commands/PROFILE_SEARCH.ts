@@ -58,6 +58,24 @@ function normalizeLegacyProfileReply(profile: ReplyUnion): ReplyUnion {
   }) as unknown as ReplyUnion;
 }
 
+/**
+ * Normalizes a FT.PROFILE `profile` payload into the shape RESP3 callers
+ * already get. RESP2 delivers the payload as a flat [key, value, ...] array,
+ * while RESP3 delivers it as a map; without this step a RESP2 caller sees the
+ * raw flat array (profile[0] is a string) where a RESP3 caller sees the
+ * normalized form (profile[0] is a [key, value] pair).
+ */
+export function normalizeProfilePayload(profile: ReplyUnion): ReplyUnion {
+  const profileObject = mapLikeToObject(profile);
+
+  // Redis 7.2 - 7.4 profile payload is a plain map keyed by timing labels.
+  if (Object.hasOwn(profileObject, 'Total profile time')) {
+    return normalizeLegacyProfileReply(profile);
+  }
+
+  return normalizeProfileReply(profile) as ReplyUnion;
+}
+
 export function transformProfileReply(reply: ReplyUnion): ReplyUnion {
   const replyObject = mapLikeToObject(reply);
   const profile = (
@@ -68,14 +86,7 @@ export function transformProfileReply(reply: ReplyUnion): ReplyUnion {
         getMapValue(replyObject, ['Profile', 'profile'])
   ) as ReplyUnion;
 
-  const profileObject = mapLikeToObject(profile);
-
-  // Redis 7.2 - 7.4 profile payload is a plain map keyed by timing labels.
-  if (Object.hasOwn(profileObject, 'Total profile time')) {
-    return normalizeLegacyProfileReply(profile);
-  }
-
-  return normalizeProfileReply(profile) as ReplyUnion;
+  return normalizeProfilePayload(profile);
 }
 
 function transformProfileSearchReplyResp3(
@@ -124,7 +135,7 @@ export default {
     ): ProfileReplyResp2 => {
       return {
         results: SEARCH.transformReply[2](reply[0], preserve, typeMapping),
-        profile: reply[1]
+        profile: normalizeProfilePayload(reply[1])
       };
     },
     3: transformProfileSearchReplyResp3
