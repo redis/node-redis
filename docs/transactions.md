@@ -11,14 +11,21 @@ const [setReply, getReply] = await client.multi()
 
 ## `exec<'typed'>()`/`execTyped()`
 
-A transaction invoked with `.exec<'typed'>`/`execTyped()` will return types appropriate to the commands in the transaction:
+In TypeScript, `execTyped()` infers the reply tuple from the queued commands.
+It is equivalent to passing the `'typed'` type argument to `exec()`. The type
+argument is TypeScript syntax, so use `execTyped()` in JavaScript.
 
-```javascript
-const multi = client.multi().ping();
-await multi.exec(); // Array<ReplyUnion>
-await multi.exec<'typed'>(); // [string]
-await multi.execTyped(); // [string]
+```typescript
+// JavaScript and TypeScript
+const replies = await client.multi().ping().exec();
+const typedReplies = await client.multi().ping().execTyped();
+
+// TypeScript only: equivalent to execTyped()
+const alsoTyped = await client.multi().ping().exec<'typed'>();
 ```
+
+Each line starts a separate transaction. For a single `PING`, the last two
+results are inferred as one-element tuples.
 
 > :warning: this only works when all the commands are invoked in a single "call chain"
 
