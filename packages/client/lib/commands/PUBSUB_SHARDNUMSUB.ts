@@ -1,6 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { ArrayReply, BlobStringReply, NumberReply, UnwrapReply, Command } from '../RESP/types';
-import { RedisVariadicArgument } from './generic-transformers';
+import { ArrayReply, BlobStringReply, MapReply, NumberReply, TypeMapping, UnwrapReply, Command } from '../RESP/types';
+import { RedisVariadicArgument, transformTuplesReply } from './generic-transformers';
 
 export default {
   IS_READ_ONLY: true,
@@ -19,18 +19,26 @@ export default {
     }
   },
   /**
-   * Transforms the PUBSUB SHARDNUMSUB reply into a record of shard channel name to subscriber count
+   * Transforms the PUBSUB SHARDNUMSUB reply, honoring the MAP type mapping.
    *
-   * @param reply - The raw reply from Redis
-   * @returns Record mapping shard channel names to their subscriber counts
+   * The reply is a flat [channel, count, ...] array in both RESP2 and RESP3,
+   * so it is transformed the same way in both protocol versions.
+   *
+   * @param rawReply - The raw reply from Redis
+   * @param preserve - Preserve options (unused)
+   * @param typeMapping - Type mapping to apply to the map
+   * @returns The transformed reply based on the configured MAP type mapping
    */
-  transformReply(reply: UnwrapReply<ArrayReply<BlobStringReply | NumberReply>>) {
-    const transformedReply: Record<string, NumberReply> = {};
-
-    for (let i = 0; i < reply.length; i += 2) {
-      transformedReply[(reply[i] as BlobStringReply).toString()] = reply[i + 1] as NumberReply;
-    }
-
-    return transformedReply;
+  transformReply(
+    rawReply: UnwrapReply<ArrayReply<BlobStringReply | NumberReply>>,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+    preserve?: any,
+    typeMapping?: TypeMapping
+  ): MapReply<BlobStringReply, NumberReply> {
+    return transformTuplesReply<BlobStringReply>(
+      rawReply as unknown as ArrayReply<BlobStringReply>,
+      preserve,
+      typeMapping
+    ) as unknown as MapReply<BlobStringReply, NumberReply>;
   }
 } as const satisfies Command;
