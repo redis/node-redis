@@ -13,11 +13,13 @@ const [setReply, getReply] = await client.multi()
 
 A transaction invoked with `.exec<'typed'>`/`execTyped()` will return types appropriate to the commands in the transaction:
 
-```javascript
+```typescript
 const multi = client.multi().ping();
-await multi.exec(); // Array<ReplyUnion>
-await multi.exec<'typed'>(); // [string]
 await multi.execTyped(); // [string]
+
+// Alternatively, use one of these in place of execTyped():
+// await multi.exec<'typed'>(); // [string]
+// await multi.exec();          // Array<ReplyUnion>
 ```
 
 > :warning: this only works when all the commands are invoked in a single "call chain"
