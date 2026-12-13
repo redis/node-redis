@@ -252,14 +252,25 @@ for await (const keys of client.scanIterator()) {
 }
 ```
 
-This works with `HSCAN`, `SSCAN`, and `ZSCAN` too:
+The `HSCAN`, `SSCAN`, and `ZSCAN` iterators also yield pages. Iterate over each page to access individual entries:
 
 ```typescript
-for await (const { field, value } of client.hScanIterator("hash")) {
+for await (const entries of client.hScanIterator("hash")) {
+  for (const { field, value } of entries) {
+    console.log(field, value);
+  }
 }
-for await (const member of client.sScanIterator("set")) {
+
+for await (const members of client.sScanIterator("set")) {
+  for (const member of members) {
+    console.log(member);
+  }
 }
-for await (const { score, value } of client.zScanIterator("sorted-set")) {
+
+for await (const members of client.zScanIterator("sorted-set")) {
+  for (const { score, value } of members) {
+    console.log(score, value);
+  }
 }
 ```
 
