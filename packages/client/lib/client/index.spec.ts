@@ -2225,6 +2225,47 @@ describe('Client', () => {
       }
     });
 
+    const USERNAME_WITHOUT_PASSWORD: Array<[string, Pick<RedisClientOptions, 'username' | 'credentialsProvider'>]> = [
+      ['the options', { username: 'user' }],
+      ['a streaming credentials provider', {
+        credentialsProvider: {
+          type: 'streaming-credentials-provider',
+          subscribe: async () => [{ username: 'user' }, { dispose: () => {} }],
+          onReAuthenticationError: () => {}
+        }
+      }]
+    ];
+
+    for (const RESP of [2, 3] as const) {
+      for (const [source, credentials] of USERNAME_WITHOUT_PASSWORD) {
+        it(`authenticates a username without a password from ${source} (RESP${RESP})`, async () => {
+          let written = '';
+          const server = net.createServer(socket => {
+            socket.on('data', (chunk: Buffer) => {
+              written += chunk.toString();
+              socket.write('+OK\r\n'.repeat(countRespCommands(chunk)));
+            });
+          });
+          const port = await getFreePortNumber();
+          await once(server.listen(port), 'listening');
+
+          const client = createClient({
+            ...credentials,
+            RESP,
+            socket: { host: '127.0.0.1', port }
+          });
+
+          try {
+            await client.connect();
+            assert.ok(written.includes('$4\r\nAUTH\r\n$4\r\nuser\r\n$0\r\n\r\n'));
+          } finally {
+            client.destroy();
+            server.close();
+          }
+        });
+      }
+    }
+
     testUtils.testWithClient('sends commands queued while paused once unpaused', async client => {
       client._pause();
       let settled = false;
