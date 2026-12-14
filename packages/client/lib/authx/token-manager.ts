@@ -186,7 +186,7 @@ export class TokenManager<T> {
       delay += jitterAmount;
     }
 
-    let result = Math.max(0, Math.floor(delay));
+    const result = Math.max(0, Math.floor(delay));
 
     return result;
   }
