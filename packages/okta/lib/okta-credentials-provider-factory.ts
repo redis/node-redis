@@ -123,7 +123,7 @@ export class OktaCredentialsProviderFactory {
     const idp = new OktaIdentityProvider(
       async () => {
         const token = await authFlow.acquireTokenByRefreshToken(refreshToken);
-        // Okta leaves the refresh token out of the reply when it is not rotated
+        // Okta returns the same refresh token again when it is not rotated
         if (token.refreshToken && token.refreshToken !== refreshToken) {
           refreshToken = token.refreshToken;
           params.onRefreshTokenChange?.(refreshToken);

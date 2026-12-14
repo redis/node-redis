@@ -3,20 +3,28 @@ import { createServer, IncomingMessage, Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 
 /**
- * A minimal OAuth 2.0 authorization server for tests. It serves the discovery document, its key
- * set and a token endpoint that supports the `authorization_code` (with PKCE) and `refresh_token`
- * grants. Access tokens are JWT-shaped but unsigned. A sign-in also returns a signed ID token
- * with the `nonce` of the authorization request, as Okta does.
+ * A minimal stand-in for an Okta authorization server, for tests. It serves the discovery
+ * document, its key set and a token endpoint that supports the `authorization_code` (with PKCE)
+ * and `refresh_token` grants.
+ *
+ * The replies to the `refresh_token` grant follow what a real Okta org answers: the same fields,
+ * status codes, errors and error descriptions, and tokens with the same claims, signed with
+ * RS256. `integration-tests/okta-mock-contract.spec.ts` runs the same cases against this mock and
+ * against a real Okta org, to keep the two from drifting apart.
  */
 export class MockIdp {
   readonly tokenRequests: Array<Record<string, string>> = [];
   /** Sign-ins started with `authorize()`, by authorization code. */
-  readonly #codes = new Map<string, { challenge: string; redirectUri: string; nonce: string | null }>();
+  readonly #codes = new Map<string, SignIn>();
   readonly #keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   #server: Server | undefined;
   #issued = 0;
   #refreshToken = '';
+  /** The scopes the user granted in the sign-in the refresh token comes from. */
+  #grantedScopes = ['openid', 'offline_access'];
 
+  /** The only client this server knows. */
+  clientId = 'client-id';
   /** Lifetime of issued access tokens, in seconds. */
   expiresIn = 3600;
   sub = 'user@example.com';
@@ -24,7 +32,7 @@ export class MockIdp {
   refreshError: string | undefined;
   /**
    * When true, every use of a refresh token replaces it. When false the refresh token stays valid
-   * and is left out of the reply to a refresh.
+   * and the reply to a refresh carries the same one again, as Okta does.
    */
   rotateRefreshTokens = true;
   /** When set, ID tokens carry this nonce and not the one of the authorization request. */
@@ -35,8 +43,9 @@ export class MockIdp {
     return `http://localhost:${port}/oauth2/default`;
   }
 
-  /** Issues a refresh token as an earlier sign-in would have, and returns it. */
-  issueRefreshToken(): string {
+  /** Issues a refresh token as an earlier sign-in with the given scopes would have, and returns it. */
+  issueRefreshToken(grantedScopes = ['openid', 'offline_access']): string {
+    this.#grantedScopes = grantedScopes;
     this.#refreshToken = `refresh-${this.#issued}`;
     return this.#refreshToken;
   }
@@ -44,7 +53,11 @@ export class MockIdp {
   async start(): Promise<void> {
     this.#server = createServer(async (req, res) => {
       const send = (status: number, body: unknown) => {
-        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.writeHead(status, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache, no-store',
+          Pragma: 'no-cache'
+        });
         res.end(JSON.stringify(body));
       };
       const path = new URL(req.url!, this.issuer).pathname;
@@ -86,7 +99,8 @@ export class MockIdp {
     this.#codes.set(code, {
       challenge: params.get('code_challenge')!,
       redirectUri: params.get('redirect_uri')!,
-      nonce: params.get('nonce')
+      nonce: params.get('nonce'),
+      scopes: (params.get('scope') ?? 'openid offline_access').split(' ')
     });
     const redirect = new URL(params.get('redirect_uri')!);
     redirect.searchParams.set('code', code);
@@ -94,51 +108,121 @@ export class MockIdp {
     return redirect.href;
   }
 
-  #idToken(clientId: string, nonce: string | null, accessToken: string): string {
+  /** Signs a JWT with the key served at `/v1/keys`. */
+  #sign(claims: Record<string, unknown>): string {
     const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const now = Math.floor(Date.now() / 1000);
-    const content = `${part({ alg: 'RS256', kid: KEY_ID })}.${part({
-      iss: this.issuer,
-      aud: clientId,
-      sub: this.sub,
-      iat: now,
-      exp: now + this.expiresIn,
-      // the left half of the access token's hash, which the Okta SDK checks
-      at_hash: createHash('sha256').update(accessToken).digest().subarray(0, 16).toString('base64url'),
-      ...(nonce !== null && { nonce: this.idTokenNonce ?? nonce })
-    })}`;
+    const content = `${part({ kid: KEY_ID, alg: 'RS256' })}.${part(claims)}`;
     return `${content}.${createSign('RSA-SHA256').update(content).sign(this.#keys.privateKey, 'base64url')}`;
   }
 
+  /** An access token with the claims of an Okta access token. */
+  #accessToken(scopes: string[]): string {
+    const now = Math.floor(Date.now() / 1000);
+    return this.#sign({
+      ver: 1,
+      jti: `AT.mock-${this.#issued}`,
+      iss: this.issuer,
+      aud: 'api://default',
+      iat: now,
+      exp: now + this.expiresIn,
+      cid: this.clientId,
+      uid: 'mock-user-id',
+      scp: scopes,
+      auth_time: now,
+      sub: this.sub,
+      // not an Okta claim: the number of this token, for tests to tell tokens apart
+      n: this.#issued
+    });
+  }
+
+  /** An ID token with the claims of an Okta ID token. Only a sign-in has a nonce. */
+  #idToken(nonce: string | null, accessToken: string): string {
+    const now = Math.floor(Date.now() / 1000);
+    return this.#sign({
+      sub: this.sub,
+      ver: 1,
+      iss: this.issuer,
+      aud: this.clientId,
+      iat: now,
+      exp: now + this.expiresIn,
+      jti: `ID.mock-${this.#issued}`,
+      amr: ['pwd'],
+      idp: 'mock-idp-id',
+      ...(nonce !== null && { nonce: this.idTokenNonce ?? nonce }),
+      auth_time: now,
+      // the left half of the access token's hash, which the Okta SDK checks
+      at_hash: createHash('sha256').update(accessToken).digest().subarray(0, 16).toString('base64url')
+    });
+  }
+
   #token(form: Record<string, string>): [number, unknown] {
-    let signIn: { challenge: string; redirectUri: string; nonce: string | null } | undefined;
+    if (form.client_id !== this.clientId) {
+      // Okta answers an unknown client in the format of its own API, not in the OAuth 2.0 one
+      return [400, {
+        errorCode: 'invalid_client',
+        errorSummary: 'Invalid value for \'client_id\' parameter.',
+        errorLink: 'invalid_client',
+        errorId: 'mock-error-id',
+        errorCauses: []
+      }];
+    }
+
+    let signIn: SignIn | undefined;
     if (form.grant_type === 'authorization_code') {
       signIn = this.#codes.get(form.code);
       this.#codes.delete(form.code);
       const challenge = createHash('sha256').update(form.code_verifier ?? '').digest('base64url');
       if (!signIn || signIn.challenge !== challenge || signIn.redirectUri !== form.redirect_uri) {
-        return [400, { error: 'invalid_grant' }];
+        // The description is Okta's reply to an unknown code. Its replies to a wrong verifier or
+        // redirect URI were not observed, so the same one is used for them.
+        return oauthError('invalid_grant', 'The authorization code is invalid or has expired.');
       }
+      this.#grantedScopes = signIn.scopes;
     } else if (form.grant_type === 'refresh_token') {
-      if (this.refreshError) return [400, { error: this.refreshError }];
-      if (form.refresh_token !== this.#refreshToken) return [400, { error: 'invalid_grant' }];
+      if (this.refreshError) return oauthError(this.refreshError, 'Refused by the test.');
+      if (form.refresh_token !== this.#refreshToken) {
+        return oauthError('invalid_grant', 'The refresh token is invalid or expired.');
+      }
     } else {
-      return [400, { error: 'unsupported_grant_type' }];
+      return oauthError(
+        'unsupported_grant_type',
+        'The authorization grant type is not supported by the authorization server. ' +
+        'Configured grant types: [refresh_token, authorization_code].'
+      );
+    }
+
+    // without a scope parameter Okta issues the scopes that were granted
+    const scopes = form.scope ? form.scope.split(' ') : this.#grantedScopes;
+    const denied = scopes.filter(scope => !this.#grantedScopes.includes(scope));
+    if (denied.length > 0) {
+      return oauthError(
+        'access_denied',
+        'Some of the scopes requested for the refresh request were not granted in the original ' +
+        `authorize request. Denied scopes: ${denied.join(', ')}.`
+      );
     }
 
     this.#issued++;
-    const rotate = form.grant_type === 'authorization_code' || this.rotateRefreshTokens;
-    if (rotate) this.#refreshToken = `refresh-${this.#issued}`;
-    const accessToken = jwt({ sub: this.sub, n: this.#issued });
+    if (form.grant_type === 'authorization_code' || this.rotateRefreshTokens) {
+      this.#refreshToken = `refresh-${this.#issued}`;
+    }
+    const accessToken = this.#accessToken(scopes);
     return [200, {
       token_type: 'Bearer',
       expires_in: this.expiresIn,
-      scope: form.scope ?? 'openid offline_access',
       access_token: accessToken,
-      ...(rotate && { refresh_token: this.#refreshToken }),
-      ...(signIn && { id_token: this.#idToken(form.client_id, signIn.nonce, accessToken) })
+      scope: scopes.join(' '),
+      ...(scopes.includes('offline_access') && { refresh_token: this.#refreshToken }),
+      // Okta issues an ID token with every access token that has the `openid` scope
+      ...(scopes.includes('openid') && { id_token: this.#idToken(signIn?.nonce ?? null, accessToken) })
     }];
   }
+}
+
+type SignIn = { challenge: string; redirectUri: string; nonce: string | null; scopes: string[] };
+
+function oauthError(error: string, description: string): [number, unknown] {
+  return [400, { error, error_description: description }];
 }
 
 const KEY_ID = 'mock-key';

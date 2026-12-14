@@ -77,7 +77,10 @@ describe('OktaCredentialsProviderFactory', () => {
     });
 
     it('requests the given scopes as they are', async () => {
-      const provider = create({ scopes: ['offline_access', 'profile'] });
+      const provider = create({
+        refreshToken: idp.issueRefreshToken(['openid', 'offline_access', 'profile']),
+        scopes: ['offline_access', 'profile']
+      });
 
       const [, disposable] = await provider.subscribe(new TestListener());
       disposable.dispose();
@@ -126,6 +129,12 @@ describe('OktaCredentialsProviderFactory', () => {
         ['refresh-0', 'refresh-0', 'refresh-0']
       );
       assert.deepEqual(reported, []);
+    });
+
+    it('rejects scopes that were not granted when the user signed in', async () => {
+      const provider = create({ scopes: ['openid', 'offline_access', 'profile'] });
+
+      await assert.rejects(provider.subscribe(new TestListener()), /access_denied/);
     });
 
     it('rejects a refresh token that Okta refuses', async () => {

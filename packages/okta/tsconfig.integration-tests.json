@@ -4,6 +4,10 @@
     "./integration-tests/**/*.ts",
     "./lib/**/*.ts"
   ],
+  // unlike the build, the tests use the mock identity provider of lib/test-utils.ts
+  "exclude": [
+    "./lib/**/*.spec.ts"
+  ],
   "compilerOptions": {
     "noEmit": true
   },
