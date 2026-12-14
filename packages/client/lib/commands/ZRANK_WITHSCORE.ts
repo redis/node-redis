@@ -1,4 +1,5 @@
-import { NullReply, TuplesReply, NumberReply, BlobStringReply, DoubleReply, UnwrapReply, Command } from '../RESP/types';
+import { NullReply, TuplesReply, NumberReply, BlobStringReply, DoubleReply, UnwrapReply, Command, TypeMapping } from '../RESP/types';
+import { transformDoubleReply } from './generic-transformers';
 import ZRANK from './ZRANK';
 
 export default {
@@ -9,12 +10,12 @@ export default {
     parser.push('WITHSCORE');
   },
   transformReply: {
-    2: (reply: UnwrapReply<NullReply | TuplesReply<[NumberReply, BlobStringReply]>>) => {
+    2: (reply: UnwrapReply<NullReply | TuplesReply<[NumberReply, BlobStringReply]>>, preserve?: unknown, typeMapping?: TypeMapping) => {
       if (reply === null) return null;
 
       return {
         rank: reply[0],
-        score: Number(reply[1])
+        score: transformDoubleReply[2](reply[1], preserve, typeMapping)
       };
     },
     3: (reply: UnwrapReply<NullReply | TuplesReply<[BlobStringReply, DoubleReply]>>) => {
