@@ -301,6 +301,38 @@ describe('OktaCredentialsProviderFactory', () => {
       assert.deepEqual(listener.credentials, []);
     });
 
+    it('reports a renewal that could not be sent to the listener, and leaves no unhandled rejection', async () => {
+      idp.expiresIn = 5;
+      const flow = create({ expirationRefreshRatio: 0.02 });
+      const provider = flow.createCredentialsProvider(await signIn(flow));
+      const listener = new TestListener();
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+      // mocha's own handlers are set aside, so that the assertion below reports the problem
+      const mochaHandlers = process.listeners('unhandledRejection');
+      process.removeAllListeners('unhandledRejection');
+      process.on('unhandledRejection', onUnhandled);
+
+      try {
+        const [, disposable] = await provider.subscribe(listener);
+        try {
+          // Okta becomes unreachable before the first renewal
+          await idp.stop();
+          await waitFor(() => listener.errors.length >= 1, 'the renewal error');
+          // an unhandled rejection is reported after the promise jobs have run
+          await setTimeout(20);
+        } finally {
+          disposable.dispose();
+        }
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+        mochaHandlers.forEach(handler => process.on('unhandledRejection', handler));
+      }
+
+      assert.match(listener.errors[0].message, /fetch failed/);
+      assert.deepEqual(unhandled, []);
+    });
+
     it('rejects a code with the verifier of another sign-in', async () => {
       const flow = create();
       const { code } = await signIn(flow);

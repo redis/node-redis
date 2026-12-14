@@ -73,16 +73,21 @@ export class OktaCredentialsProviderFactory {
       getAuthCodeUrl: (pkceCodes) => authFlow.getAuthCodeUrl(pkceCodes),
       createCredentialsProvider: (pkceParams) => {
 
-        // The token of the initial sign-in, then of the latest renewal.
-        // Its refresh token is used for the next renewal.
-        let currentToken: OktaToken | null = null;
+        // The refresh token of the sign-in, then of the latest renewal.
+        let refreshToken: string | undefined;
 
         const idp = new OktaIdentityProvider(
           async () => {
-            currentToken = currentToken === null ?
+            // Renewals use the same SDK call as `createForRefreshToken()`, and not
+            // `OAuth2Client.refresh()`. When a request cannot be sent, `refresh()` (SDK 0.11) rejects
+            // a second promise that nothing handles, in addition to the one it returns, and Node
+            // ends the process on an unhandled rejection. So a network failure during a renewal
+            // would stop the application before the retry policy could act on it.
+            const token = refreshToken === undefined ?
               await authFlow.acquireTokenByCode(pkceParams) :
-              await authFlow.refreshToken(currentToken);
-            return currentToken;
+              await authFlow.acquireTokenByRefreshToken(refreshToken);
+            refreshToken = token.refreshToken ?? refreshToken;
+            return token;
           }
         );
         const tm = new TokenManager(idp, params.tokenManagerConfig);
@@ -326,20 +331,6 @@ export class OktaFlowHelper {
     } finally {
       await flows.AuthTransaction.remove(state);
     }
-  }
-
-  /**
-   * Gets a new access token with the refresh token of `token`.
-   */
-  async refreshToken(token: OktaToken): Promise<OktaToken> {
-    const { foundation } = await loadOktaSdk();
-    const client = await this.#getClient();
-
-    const result = await client.refresh(token);
-    if (foundation.isOAuth2ErrorResponse(result)) {
-      throw new foundation.OAuth2Error(result);
-    }
-    return result;
   }
 
   /**
