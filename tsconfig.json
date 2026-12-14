@@ -26,6 +26,9 @@
       "path": "./packages/okta"
     },
     {
+      "path": "./packages/oauth"
+    },
+    {
       "path": "./packages/redis"
     }
   ]

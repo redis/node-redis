@@ -53,6 +53,7 @@ npm install redis
 | [`@redis/time-series`](https://github.com/redis/node-redis/tree/master/packages/time-series) | [Redis Time-Series](https://redis.io/docs/data-types/timeseries/) commands                  |
 | [`@redis/entraid`](https://github.com/redis/node-redis/tree/master/packages/entraid)         | Secure token-based authentication for Redis clients using Microsoft Entra ID                |
 | [`@redis/okta`](https://github.com/redis/node-redis/tree/master/packages/okta)               | Secure token-based authentication for Redis clients using Okta                              |
+| [`@redis/oauth`](https://github.com/redis/node-redis/tree/master/packages/oauth)             | Secure token-based authentication for Redis clients using any OAuth 2.0 authorization server |
 
 > Looking for a high-level library to handle object mapping?
 > See [redis-om-node](https://github.com/redis/redis-om-node)!
