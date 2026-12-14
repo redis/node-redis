@@ -19,13 +19,13 @@ Here, we'll create a new time series "`temperature`":
 ```javascript
 
 import { createClient } from 'redis';
-import { TimeSeriesDuplicatePolicies, TimeSeriesEncoding, TIME_SERIES_AGGREGATION_TYPE } from '@redis/time-series';
+import { TIME_SERIES_DUPLICATE_POLICIES, TIME_SERIES_ENCODING, TIME_SERIES_AGGREGATION_TYPE } from '@redis/time-series';
 
 ...
 const created = await client.ts.create('temperature', {
   RETENTION: 86400000, // 1 day in milliseconds
-  ENCODING: TimeSeriesEncoding.UNCOMPRESSED, // No compression - When not specified, the option is set to COMPRESSED
-  DUPLICATE_POLICY: TimeSeriesDuplicatePolicies.BLOCK, // No duplicates - When not specified: set to the global DUPLICATE_POLICY configuration of the database (which by default, is BLOCK).
+  ENCODING: TIME_SERIES_ENCODING.UNCOMPRESSED, // No compression - When not specified, the option is set to COMPRESSED
+  DUPLICATE_POLICY: TIME_SERIES_DUPLICATE_POLICIES.BLOCK, // No duplicates - When not specified: set to the global DUPLICATE_POLICY configuration of the database (which by default, is BLOCK).
 });
 
 if (created === 'OK') {
