@@ -2,6 +2,7 @@ import { strict as assert } from 'assert';
 import testUtils, { GLOBAL } from '../test-utils';
 import PUBSUB_SHARDNUMSUB from './PUBSUB_SHARDNUMSUB';
 import { parseArgs } from './generic-transformers';
+import { RESP_TYPES } from '../RESP/decoder';
 
 describe('PUBSUB SHARDNUMSUB', () => {
   testUtils.isVersionGreaterThanHook([7]);
@@ -29,6 +30,38 @@ describe('PUBSUB SHARDNUMSUB', () => {
     });
   });
 
+  describe('transformReply', () => {
+    const rawReply = [Buffer.from('foo'), 1, Buffer.from('bar'), 2];
+
+    it('returns a plain object by default', () => {
+      assert.deepEqual(
+        PUBSUB_SHARDNUMSUB.transformReply(rawReply),
+        { foo: 1, bar: 2 }
+      );
+    });
+
+    it('honours the MAP typeMapping (Map)', () => {
+      const reply = PUBSUB_SHARDNUMSUB.transformReply(rawReply, undefined, {
+        [RESP_TYPES.MAP]: Map
+      });
+
+      assert.ok(reply instanceof Map);
+      assert.deepEqual(
+        [...(reply as Map<string, number>).entries()],
+        [['foo', 1], ['bar', 2]]
+      );
+    });
+
+    it('honours the MAP typeMapping (Array)', () => {
+      assert.deepEqual(
+        PUBSUB_SHARDNUMSUB.transformReply(rawReply, undefined, {
+          [RESP_TYPES.MAP]: Array
+        }),
+        rawReply
+      );
+    });
+  });
+
   testUtils.testWithClient('client.pubSubShardNumSub', async client => {
     assert.deepEqual(
       await client.pubSubShardNumSub(['foo', 'bar']),
@@ -45,5 +78,15 @@ describe('PUBSUB SHARDNUMSUB', () => {
         }
       })
     );
+  }, GLOBAL.SERVERS.OPEN);
+
+  testUtils.testWithClient('client.pubSubShardNumSub with Map typeMapping', async client => {
+    const reply = await client
+      .withTypeMapping({ [RESP_TYPES.MAP]: Map })
+      .pubSubShardNumSub(['foo', 'bar']);
+
+    assert.ok(reply instanceof Map);
+    assert.equal(reply.get('foo'), 0);
+    assert.equal(reply.get('bar'), 0);
   }, GLOBAL.SERVERS.OPEN);
 });

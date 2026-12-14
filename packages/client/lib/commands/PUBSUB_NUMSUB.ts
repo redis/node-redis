@@ -1,6 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { ArrayReply, BlobStringReply, NumberReply, UnwrapReply, Command } from '../RESP/types';
-import { RedisVariadicArgument } from './generic-transformers';
+import { ArrayReply, BlobStringReply, MapReply, NumberReply, TypeMapping, UnwrapReply, Command } from '../RESP/types';
+import { RedisVariadicArgument, transformTuplesReply } from './generic-transformers';
 
 export default {
   IS_READ_ONLY: true,
@@ -12,18 +12,26 @@ export default {
     }
   },
   /**
-   * Transforms the PUBSUB NUMSUB reply into a record of channel name to subscriber count
+   * Transforms the PUBSUB NUMSUB reply, honoring the MAP type mapping.
+   *
+   * The reply is a flat [channel, count, ...] array in both RESP2 and RESP3,
+   * so it is transformed the same way in both protocol versions.
    *
    * @param rawReply - The raw reply from Redis
-   * @returns Record mapping channel names to their subscriber counts
+   * @param preserve - Preserve options (unused)
+   * @param typeMapping - Type mapping to apply to the map
+   * @returns The transformed reply based on the configured MAP type mapping
    */
-  transformReply(rawReply: UnwrapReply<ArrayReply<BlobStringReply | NumberReply>>) {
-    const reply: Record<string, number> = {};
-    let i = 0;
-    while (i < rawReply.length) {
-      reply[rawReply[i++].toString()] = Number(rawReply[i++]);
-    }
-
-    return reply as unknown as Record<string, NumberReply>;
+  transformReply(
+    rawReply: UnwrapReply<ArrayReply<BlobStringReply | NumberReply>>,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+    preserve?: any,
+    typeMapping?: TypeMapping
+  ): MapReply<BlobStringReply, NumberReply> {
+    return transformTuplesReply<BlobStringReply>(
+      rawReply as unknown as ArrayReply<BlobStringReply>,
+      preserve,
+      typeMapping
+    ) as unknown as MapReply<BlobStringReply, NumberReply>;
   }
 } as const satisfies Command;
