@@ -20,6 +20,10 @@ import { OktaToken } from '../lib/okta-identity-provider';
  *                        certificate is not verified.
  *
  * Access tokens are assumed to live for an hour, the Okta default.
+ *
+ * Every test starts from OKTA_REFRESH_TOKEN, so the Okta application must not rotate refresh
+ * tokens ("Refresh token behavior: Use persistent token"). With rotation, the first test uses
+ * the token up and the others fail with `invalid_grant`.
  */
 const env = process.env;
 const configured = Boolean(env.OKTA_ISSUER && env.OKTA_CLIENT_ID && env.OKTA_REFRESH_TOKEN && env.OKTA_USERNAME);
