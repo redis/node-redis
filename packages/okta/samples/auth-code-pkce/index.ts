@@ -62,19 +62,26 @@ async function login(res: ServerResponse) {
   res.end();
 }
 
+/** Replies with plain text that the browser must not interpret as HTML. */
+function sendText(res: ServerResponse, status: number, text: string) {
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+  res.end(text);
+}
+
 async function redirect(req: IncomingMessage, res: ServerResponse, query: URLSearchParams) {
   // The authorization code is in the `code` query parameter
   const code = query.get('code');
   if (!code) {
-    const error = query.get('error_description') ?? query.get('error') ?? 'no authorization code in the request';
-    res.writeHead(400).end(`Sign-in failed: ${error}`);
+    // Text from the request or from an error is logged, and never echoed into the page
+    console.error('Sign-in failed:', query.get('error_description') ?? query.get('error') ?? 'no authorization code in the request');
+    sendText(res, 400, 'Sign-in failed. See the server log for the reason.');
     return;
   }
 
   const sessionId = sessionIdOf(req);
   const session = sessionId === undefined ? undefined : sessions.get(sessionId);
   if (!session) {
-    res.writeHead(400).end('PKCE codes not found in the session. Start again at /login');
+    sendText(res, 400, 'PKCE codes not found in the session. Start again at /login');
     return;
   }
   sessions.delete(sessionId!);
@@ -99,8 +106,7 @@ async function redirect(req: IncomingMessage, res: ServerResponse, query: URLSea
     await client.connect();
     const whoAmI = await client.sendCommand(['ACL', 'WHOAMI']);
     const pong = await client.ping();
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end(`Connected to Redis as ${whoAmI}\nPING -> ${pong}\n`);
+    sendText(res, 200, `Connected to Redis as ${whoAmI}\nPING -> ${pong}\n`);
   } finally {
     client.destroy();
   }
@@ -111,11 +117,11 @@ createServer(async (req, res) => {
   try {
     if (url.pathname === '/login') return await login(res);
     if (url.pathname === new URL(REDIRECT_URI).pathname) return await redirect(req, res, url.searchParams);
-    res.writeHead(404).end('Open /login');
+    sendText(res, 404, 'Open /login');
   } catch (err) {
     console.error(err);
-    if (!res.headersSent) res.writeHead(500);
-    res.end(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    if (res.headersSent) res.end();
+    else sendText(res, 500, 'Something went wrong. See the server log for the error.');
   }
 }).listen(PORT, () => {
   console.log(`Open http://localhost:${PORT}/login to sign in with Okta`);
