@@ -131,4 +131,14 @@ describe('GETEX', () => {
     client: GLOBAL.SERVERS.OPEN,
     cluster: GLOBAL.CLUSTERS.OPEN
   });
+
+  testUtils.testAll('getEx without options leaves the expiry unchanged', async client => {
+    await client.set('key', 'value', { expiration: { type: 'EX', value: 60 } });
+
+    assert.equal(await client.getEx('key'), 'value');
+    assert.ok(await client.ttl('key') > 0);
+  }, {
+    client: GLOBAL.SERVERS.OPEN,
+    cluster: GLOBAL.CLUSTERS.OPEN
+  });
 });
