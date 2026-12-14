@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { BasicAuth, StreamingCredentialsListener } from '@redis/client/dist/lib/authx';
 import { OktaFlowHelper, DEFAULT_RETRY_POLICY, OktaCredentialsProviderFactory } from './okta-credentials-provider-factory';
@@ -146,39 +147,64 @@ describe('OktaCredentialsProviderFactory', () => {
       });
     }
 
-    it('builds the authorization URL with PKCE, state and the refresh token scope', async () => {
-      const { getAuthCodeUrl } = create({ scopes: ['profile'] });
+    /** Plays the application and the browser: starts a sign-in and returns what the redirect brings back. */
+    async function signIn(flow: ReturnType<typeof create>) {
+      const pkceCodes = await flow.getPKCECodes();
+      const redirectUrl = idp.authorize(await flow.getAuthCodeUrl(pkceCodes));
+      return { code: new URL(redirectUrl).searchParams.get('code')!, verifier: pkceCodes.verifier };
+    }
 
-      const url = new URL(await getAuthCodeUrl());
+    it('generates new PKCE codes for every sign-in', async () => {
+      const { getPKCECodes } = create();
+
+      const first = await getPKCECodes();
+      const second = await getPKCECodes();
+
+      assert.equal(first.challengeMethod, 'S256');
+      assert.equal(first.challenge, createHash('sha256').update(first.verifier).digest('base64url'));
+      assert.notEqual(first.verifier, second.verifier);
+    });
+
+    it('builds the authorization URL with the PKCE challenge, state, nonce and the refresh token scope', async () => {
+      const { getPKCECodes, getAuthCodeUrl } = create({ scopes: ['profile'] });
+      const pkceCodes = await getPKCECodes();
+
+      const url = new URL(await getAuthCodeUrl(pkceCodes));
 
       assert.equal(url.origin + url.pathname, `${idp.issuer}/v1/authorize`);
       assert.equal(url.searchParams.get('client_id'), 'client-id');
       assert.equal(url.searchParams.get('response_type'), 'code');
       assert.equal(url.searchParams.get('redirect_uri'), REDIRECT_URI);
       assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
-      assert.ok(url.searchParams.get('code_challenge'));
+      assert.equal(url.searchParams.get('code_challenge'), pkceCodes.challenge);
       assert.ok(url.searchParams.get('state'));
+      assert.ok(url.searchParams.get('nonce'));
       assert.deepEqual(
         url.searchParams.get('scope')!.split(' ').sort(),
         ['offline_access', 'openid', 'profile']
       );
     });
 
-    it('uses a new state and PKCE challenge for every sign-in', async () => {
+    it('does not put the verifier into the authorization URL', async () => {
+      const { getPKCECodes, getAuthCodeUrl } = create();
+      const pkceCodes = await getPKCECodes();
+
+      const url = await getAuthCodeUrl(pkceCodes);
+
+      assert.ok(!url.includes(pkceCodes.verifier));
+    });
+
+    it('rejects a PKCE challenge method other than S256', async () => {
       const { getAuthCodeUrl } = create();
 
-      const first = new URL(await getAuthCodeUrl()).searchParams;
-      const second = new URL(await getAuthCodeUrl()).searchParams;
-
-      assert.notEqual(first.get('state'), second.get('state'));
-      assert.notEqual(first.get('code_challenge'), second.get('code_challenge'));
+      await assert.rejects(getAuthCodeUrl({ challenge: 'challenge', challengeMethod: 'plain' }), /challenge method/);
     });
 
     it('exchanges the code for a token and maps it to the sub claim', async () => {
-      const { getAuthCodeUrl, createCredentialsProvider } = create();
-      const redirectUrl = idp.authorize(await getAuthCodeUrl());
+      const flow = create();
+      const { code, verifier } = await signIn(flow);
 
-      const provider = createCredentialsProvider({ redirectUrl });
+      const provider = flow.createCredentialsProvider({ code, verifier });
       const [credentials, disposable] = await provider.subscribe(new TestListener());
 
       try {
@@ -187,18 +213,32 @@ describe('OktaCredentialsProviderFactory', () => {
         assert.equal(idp.tokenRequests.length, 1);
         assert.equal(idp.tokenRequests[0].grant_type, 'authorization_code');
         assert.equal(idp.tokenRequests[0].client_id, 'client-id');
+        assert.equal(idp.tokenRequests[0].code, code);
+        assert.equal(idp.tokenRequests[0].code_verifier, verifier);
+        assert.equal(idp.tokenRequests[0].redirect_uri, REDIRECT_URI);
       } finally {
         disposable.dispose();
       }
     });
 
+    it('completes a sign-in that another instance started', async () => {
+      // as when the sign-in starts in one process and the redirect arrives in another
+      const signedIn = await signIn(create());
+
+      const provider = create().createCredentialsProvider(signedIn);
+      const [credentials, disposable] = await provider.subscribe(new TestListener());
+      disposable.dispose();
+
+      assert.equal(credentials.username, 'user@example.com');
+    });
+
     it('completes two sign-ins that were started at the same time', async () => {
-      const { getAuthCodeUrl, createCredentialsProvider } = create();
-      const [firstUrl, secondUrl] = await Promise.all([getAuthCodeUrl(), getAuthCodeUrl()]);
+      const flow = create();
+      const [firstSignIn, secondSignIn] = await Promise.all([signIn(flow), signIn(flow)]);
 
       // answered in the opposite order
-      const second = createCredentialsProvider({ redirectUrl: idp.authorize(secondUrl) });
-      const first = createCredentialsProvider({ redirectUrl: idp.authorize(firstUrl) });
+      const second = flow.createCredentialsProvider(secondSignIn);
+      const first = flow.createCredentialsProvider(firstSignIn);
       const [, secondDisposable] = await second.subscribe(new TestListener());
       const [, firstDisposable] = await first.subscribe(new TestListener());
 
@@ -210,8 +250,8 @@ describe('OktaCredentialsProviderFactory', () => {
     it('renews the token with the latest refresh token', async () => {
       idp.expiresIn = 5;
       // renew 100 ms after each token
-      const { getAuthCodeUrl, createCredentialsProvider } = create({ expirationRefreshRatio: 0.02 });
-      const provider = createCredentialsProvider({ redirectUrl: idp.authorize(await getAuthCodeUrl()) });
+      const flow = create({ expirationRefreshRatio: 0.02 });
+      const provider = flow.createCredentialsProvider(await signIn(flow));
       const listener = new TestListener();
 
       const [, disposable] = await provider.subscribe(listener);
@@ -236,8 +276,8 @@ describe('OktaCredentialsProviderFactory', () => {
 
     it('reports a refused renewal to the listener', async () => {
       idp.expiresIn = 5;
-      const { getAuthCodeUrl, createCredentialsProvider } = create({ expirationRefreshRatio: 0.02 });
-      const provider = createCredentialsProvider({ redirectUrl: idp.authorize(await getAuthCodeUrl()) });
+      const flow = create({ expirationRefreshRatio: 0.02 });
+      const provider = flow.createCredentialsProvider(await signIn(flow));
       const listener = new TestListener();
       idp.refreshError = 'invalid_grant';
 
@@ -252,28 +292,73 @@ describe('OktaCredentialsProviderFactory', () => {
       assert.deepEqual(listener.credentials, []);
     });
 
-    it('rejects a redirect whose state it did not issue', async () => {
-      const { createCredentialsProvider } = create();
-      const provider = createCredentialsProvider({ redirectUrl: `${REDIRECT_URI}?code=code-1&state=unknown` });
+    it('rejects a code with the verifier of another sign-in', async () => {
+      const flow = create();
+      const { code } = await signIn(flow);
+      const { verifier: otherVerifier } = await flow.getPKCECodes();
 
-      await assert.rejects(provider.subscribe(new TestListener()), /auth transaction/);
-      assert.equal(idp.tokenRequests.length, 0);
+      const provider = flow.createCredentialsProvider({ code, verifier: otherVerifier });
+
+      await assert.rejects(provider.subscribe(new TestListener()), /invalid_grant/);
     });
 
-    it('rejects a redirect that carries an OAuth error', async () => {
-      const { createCredentialsProvider } = create();
-      const provider = createCredentialsProvider({ redirectUrl: `${REDIRECT_URI}?error=access_denied&state=s` });
+    it('accepts the ID token of the sign-in, whose nonce it can compute again from the verifier', async () => {
+      const flow = create();
+      const pkceCodes = await flow.getPKCECodes();
+      const authCodeUrl = await flow.getAuthCodeUrl(pkceCodes);
+      const code = new URL(idp.authorize(authCodeUrl)).searchParams.get('code')!;
 
-      await assert.rejects(provider.subscribe(new TestListener()), /access_denied/);
+      const token = await OktaFlowHelper.create({ issuer: idp.issuer, clientId: 'client-id', redirectUri: REDIRECT_URI })
+        .acquireTokenByCode({ code, verifier: pkceCodes.verifier });
+
+      assert.equal(token.idToken?.payload.nonce, new URL(authCodeUrl).searchParams.get('nonce'));
     });
 
-    it('rejects a second use of the same redirect', async () => {
-      const { getAuthCodeUrl, createCredentialsProvider } = create();
-      const redirectUrl = idp.authorize(await getAuthCodeUrl());
-      const [, disposable] = await createCredentialsProvider({ redirectUrl }).subscribe(new TestListener());
+    it('rejects an ID token with another nonce', async () => {
+      const flow = create();
+      const signedIn = await signIn(flow);
+      idp.idTokenNonce = 'not-the-nonce-of-this-sign-in';
+
+      const provider = flow.createCredentialsProvider(signedIn);
+
+      await assert.rejects(provider.subscribe(new TestListener()), /nonce mismatch/);
+    });
+
+    it('rejects a code that Okta did not issue', async () => {
+      const flow = create();
+      const { verifier } = await flow.getPKCECodes();
+
+      const provider = flow.createCredentialsProvider({ code: 'unknown', verifier });
+
+      await assert.rejects(provider.subscribe(new TestListener()), /invalid_grant/);
+    });
+
+    it('rejects a second use of the same code', async () => {
+      const flow = create();
+      const signedIn = await signIn(flow);
+      const [, disposable] = await flow.createCredentialsProvider(signedIn).subscribe(new TestListener());
       disposable.dispose();
 
-      await assert.rejects(createCredentialsProvider({ redirectUrl }).subscribe(new TestListener()));
+      await assert.rejects(flow.createCredentialsProvider(signedIn).subscribe(new TestListener()), /invalid_grant/);
+    });
+
+    it('leaves no sign-in state behind in the Okta SDK', async () => {
+      const { AuthTransaction } = await import('@okta/oauth2-flows');
+      // the SDK's default storage keeps its entries in memory and reports how many it holds
+      const storedSignIns = () => (AuthTransaction.storage as unknown as { size: number }).size;
+      const before = storedSignIns();
+      assert.equal(typeof before, 'number');
+
+      const flow = create();
+      const signedIn = await signIn(flow);
+      assert.equal(storedSignIns(), before, 'after getAuthCodeUrl');
+
+      const [, disposable] = await flow.createCredentialsProvider(signedIn).subscribe(new TestListener());
+      disposable.dispose();
+      assert.equal(storedSignIns(), before, 'after a successful exchange');
+
+      await assert.rejects(flow.createCredentialsProvider(signedIn).subscribe(new TestListener()));
+      assert.equal(storedSignIns(), before, 'after a refused exchange');
     });
   });
 });

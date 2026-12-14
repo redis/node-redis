@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { RetryPolicy, TokenManager, TokenManagerConfig, ReAuthenticationError, BasicAuth } from '@redis/client/dist/lib/authx';
 import { OktaCredentialsProvider, SUB_CREDENTIALS_MAPPER } from './okta-credentials-provider';
 import { OktaIdentityProvider, OktaToken } from './okta-identity-provider';
@@ -32,22 +33,29 @@ export class OktaCredentialsProviderFactory {
    * This method is used to create a credentials provider for the Authorization Code Flow with PKCE:
    * a person signs in to Okta in a browser, and the access token is renewed with the refresh token.
    *
-   * 1. Call `getAuthCodeUrl()` and send the user's browser to the returned URL.
-   * 2. Okta redirects the browser back to `redirectUri` with `code` and `state` in the query.
-   * 3. Pass that full URL to `createCredentialsProvider()`.
+   * 1. Call `getPKCECodes()` and keep the result for this user, for example in their session.
+   * 2. Call `getAuthCodeUrl()` with the challenge and send the user's browser to the returned URL.
+   * 3. Okta redirects the browser back to `redirectUri` with `code` in the query.
+   * 4. Pass that `code` and the `verifier` from step 1 to `createCredentialsProvider()`.
    *
-   * The PKCE verifier, `state` and `nonce` of a sign-in are kept by the Okta SDK between step 1 and
-   * step 3, in memory by default (`AuthTransaction.storage` of `@okta/oauth2-flows`). Both steps
-   * must therefore run in the same process unless that storage is replaced.
+   * Nothing is kept in this package between the steps: the application holds the PKCE codes, as
+   * with the Entra ID provider. The steps can therefore run in different processes.
    *
    * @param params
    */
   static createForAuthorizationCodeWithPKCE(
     params: AuthCodePKCEParams
   ): {
-    getAuthCodeUrl: () => Promise<string>;
+    getPKCECodes: () => Promise<{
+      verifier: string;
+      challenge: string;
+      challengeMethod: string;
+    }>;
+    getAuthCodeUrl: (
+      pkceCodes: { challenge: string; challengeMethod: string }
+    ) => Promise<string>;
     createCredentialsProvider: (
-      params: AuthCodeRedirectParams
+      params: PKCEParams
     ) => OktaCredentialsProvider;
   } {
 
@@ -61,8 +69,9 @@ export class OktaCredentialsProviderFactory {
     });
 
     return {
-      getAuthCodeUrl: () => authFlow.getAuthCodeUrl(),
-      createCredentialsProvider: (redirectParams) => {
+      getPKCECodes: OktaFlowHelper.generatePKCE,
+      getAuthCodeUrl: (pkceCodes) => authFlow.getAuthCodeUrl(pkceCodes),
+      createCredentialsProvider: (pkceParams) => {
 
         // The token of the initial sign-in, then of the latest renewal.
         // Its refresh token is used for the next renewal.
@@ -71,7 +80,7 @@ export class OktaCredentialsProviderFactory {
         const idp = new OktaIdentityProvider(
           async () => {
             currentToken = currentToken === null ?
-              await authFlow.acquireTokenByRedirect(redirectParams.redirectUrl) :
+              await authFlow.acquireTokenByCode(pkceParams) :
               await authFlow.refreshToken(currentToken);
             return currentToken;
           }
@@ -164,11 +173,15 @@ export type RefreshTokenParams = CredentialParams & {
   onRefreshTokenChange?: (refreshToken: string) => void;
 };
 
-export type AuthCodeRedirectParams = {
+export type PKCEParams = {
   /**
-   * The full URL Okta redirected the browser to, with `code` and `state` in the query.
+   * The authorization code: the `code` query parameter of the URL Okta redirected the browser to.
    */
-  redirectUrl: string;
+  code: string;
+  /**
+   * The PKCE verifier of this sign-in, from `getPKCECodes()`.
+   */
+  verifier: string;
 }
 
 /**
@@ -199,6 +212,18 @@ function isNetworkError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return (error instanceof TypeError && error.message === 'fetch failed') ||
     (error.name === 'APIClientError' && error.message.startsWith('Network failure'));
+}
+
+const PKCE_METHOD = 'S256';
+const VERIFIER_NOT_NEEDED = 'not-needed-for-the-authorization-url';
+
+/**
+ * The nonce of a sign-in, which Okta copies into the ID token and the SDK checks there. It is
+ * derived from the PKCE challenge, so that it can be computed again from the verifier when the
+ * code is exchanged and does not have to be stored.
+ */
+function nonceOf(challenge: string): string {
+  return createHash('sha256').update(`nonce:${challenge}`).digest('base64url');
 }
 
 /**
@@ -235,38 +260,72 @@ export class OktaFlowHelper {
   }
 
   /**
-   * Starts a sign-in and returns the URL of Okta's sign-in page for it.
+   * Generates the PKCE codes of one sign-in. The application keeps them until Okta redirects the
+   * browser back.
    */
-  async getAuthCodeUrl(): Promise<string> {
+  static async generatePKCE(): Promise<{
+    verifier: string;
+    challenge: string;
+    challengeMethod: string;
+  }> {
+    const { foundation } = await loadOktaSdk();
+    const { verifier, challenge, method } = await foundation.PKCE.generate();
+    return { verifier, challenge, challengeMethod: method };
+  }
+
+  /**
+   * Returns the URL of Okta's sign-in page for a sign-in with the given PKCE challenge.
+   */
+  async getAuthCodeUrl(pkceCodes: { challenge: string; challengeMethod: string }): Promise<string> {
+    if (pkceCodes.challengeMethod !== PKCE_METHOD) {
+      throw new Error(`Unsupported PKCE challenge method "${pkceCodes.challengeMethod}", expected "${PKCE_METHOD}"`);
+    }
     const redirectUri = this.#getRedirectUri();
     const { foundation, flows } = await loadOktaSdk();
     const client = await this.#getClient();
 
-    const { challenge, method, verifier } = await foundation.PKCE.generate();
-    const state = foundation.randomBytes();
-    const nonce = foundation.randomBytes();
-
     // One flow object per sign-in: a flow object tracks a single sign-in at a time.
     const flow = new flows.AuthorizationCodeFlow(client, { redirectUri });
-    const url = await flow.start({}, { state, nonce, verifier, pkce: { challenge, method } });
-
-    // `start()` does not store the sign-in, and `resume()` looks it up by `state`.
-    await new flows.AuthTransaction({ state, nonce, verifier, redirectUri: flow.redirectUri }).save();
+    const url = await flow.start({}, {
+      // PKCE ties the code to this sign-in, so the application does not have to check the state
+      state: foundation.randomBytes(),
+      nonce: nonceOf(pkceCodes.challenge),
+      pkce: { challenge: pkceCodes.challenge, method: PKCE_METHOD },
+      // Only the challenge goes into the URL. The SDK generates new PKCE codes when this is
+      // empty, and the real verifier is with the application until `acquireTokenByCode()`.
+      verifier: VERIFIER_NOT_NEEDED
+    });
 
     return url.href;
   }
 
   /**
-   * Exchanges the authorization code in the redirect URL for tokens.
+   * Exchanges the authorization code for tokens.
    */
-  async acquireTokenByRedirect(redirectUrl: string): Promise<OktaToken> {
+  async acquireTokenByCode(params: PKCEParams): Promise<OktaToken> {
     const redirectUri = this.#getRedirectUri();
-    const { flows } = await loadOktaSdk();
+    const { foundation, flows } = await loadOktaSdk();
     const client = await this.#getClient();
 
     const flow = new flows.AuthorizationCodeFlow(client, { redirectUri });
-    const { token } = await flow.resume(redirectUrl);
-    return token;
+
+    // The SDK takes the verifier and the nonce of a sign-in from a stored transaction, which it
+    // looks up by `state`. It is stored here only for the duration of the exchange.
+    const state = foundation.randomBytes();
+    const challenge = createHash('sha256').update(params.verifier).digest('base64url');
+    await new flows.AuthTransaction({
+      state,
+      nonce: nonceOf(challenge),
+      verifier: params.verifier,
+      redirectUri: flow.redirectUri
+    }).save();
+
+    try {
+      const { token } = await flow.resume(new URLSearchParams({ code: params.code, state }));
+      return token;
+    } finally {
+      await flows.AuthTransaction.remove(state);
+    }
   }
 
   /**

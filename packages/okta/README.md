@@ -7,17 +7,17 @@ Secure token-based authentication for Redis clients using Okta.
 - Token-based authentication using Okta
 - Automatic token refresh before expiration
 - Automatic re-authentication of all connections after token refresh
-- Support for two authentication flows:
-  - Authorization Code with PKCE flow (a person signs in to Okta in a browser)
-  - Refresh token (start from a refresh token that was issued earlier)
+- Support for two Okta flows:
+  - Authorization Code flow with PKCE (a person signs in to Okta in a browser)
+  - Refresh Token grant (start from a refresh token that was issued earlier)
 - Built-in retry mechanisms for transient failures
 
 ## Requirements
 
 - Node.js `>= 20.11.0`
 - A Redis server that is configured to accept access tokens of your Okta authorization server
-- An Okta application with the `Refresh Token` grant type enabled, and the `offline_access` scope
-  allowed by the authorization server
+- An Okta application and authorization server that are set up as described in
+  [Okta setup](#okta-setup)
 
 `@redis/okta` is built on the [Okta Client SDK for JavaScript](https://github.com/okta/okta-client-javascript)
 (`@okta/auth-foundation` and `@okta/oauth2-flows`), which is in beta.
@@ -39,19 +39,61 @@ The first step to using @redis/okta is choosing the right credentials provider f
 Both take the issuer URL of your Okta authorization server (for example
 `https://example.okta.com/oauth2/default`) and the client ID of your Okta application.
 
+### Supported Okta flows
+
+The names on the right are the ones Okta uses in its documentation and in the Admin Console.
+
+| Factory method | Okta flow | Grant type to enable on the Okta application |
+| --- | --- | --- |
+| `createForAuthorizationCodeWithPKCE` | [Authorization Code flow with PKCE](https://developer.okta.com/docs/guides/implement-grant-type/authcodepkce/main/) | **Authorization Code** and **Refresh Token** |
+| `createForRefreshToken` | Refresh Token grant | **Refresh Token** |
+
+With both methods the access token is renewed with the Refresh Token grant, which needs the
+`offline_access` scope.
+
+### Okta flows that are not supported
+
+- **Device Authorization**: the Okta Client SDK for JavaScript does not have it.
+- **Client Credentials**: the Okta Client SDK for JavaScript does not have it, and it accepts no
+  client secret or private key.
+- **Resource Owner Password**: left out on purpose, because the application would have to handle
+  the user's password.
+- **Token Exchange**: not exposed.
+
+### Okta setup
+
+The following has to be in place in the Okta Admin Console. Each line names what Okta answers when
+it is missing.
+
+| Setting | Where | If it is missing |
+| --- | --- | --- |
+| Application type **Native Application** or **Single-Page Application**, with client authentication **None** | Applications > your application > General | Token requests are refused. The Okta Client SDK for JavaScript supports public clients only. |
+| Grant types **Authorization Code** and **Refresh Token** ticked | Applications > your application > General | The sign-in is refused, or no refresh token is returned and the token cannot be renewed. |
+| **Proof of possession (DPoP)** unticked | Applications > your application > General | Token requests fail with `invalid_dpop_proof`. |
+| Your `redirectUri` listed under **Sign-in redirect URIs**, character for character | Applications > your application > General | The sign-in page shows that the `redirect_uri` parameter must be a Login redirect URI. Only needed for `createForAuthorizationCodeWithPKCE`. |
+| An access policy that is assigned to the application, with a rule that allows the grant type of the sign-in (**Authorization Code** for `createForAuthorizationCodeWithPKCE`) and the `offline_access` scope | Security > API > your authorization server > Access Policies | Every token request is refused. A new Okta org has no access policy. |
+
+Use a custom authorization server, such as the one named `default` (issuer
+`https://example.okta.com/oauth2/default`). Whether Redis accepts its tokens depends on how your
+Redis server is configured.
+
 ## Usage Examples
 
-### Authorization Code with PKCE
+### Authorization Code flow with PKCE (browser sign-in)
+
+tip: see a runnable sample here: [samples/auth-code-pkce/index.ts](./samples/auth-code-pkce/index.ts)
 
 A person signs in to Okta in a browser. Your application sends the browser to Okta, Okta sends it
-back to your `redirectUri`, and the provider exchanges the result for tokens. The access token is
-then renewed with the refresh token, without another sign-in.
+back to your `redirectUri` with an authorization code, and the provider exchanges that code for
+tokens. The access token is then renewed with the refresh token, without another sign-in.
+
+The steps are the same as with `@redis/entraid`:
 
 ```typescript
 import { createClient } from '@redis/client';
 import { OktaCredentialsProviderFactory } from '@redis/okta';
 
-const { getAuthCodeUrl, createCredentialsProvider } =
+const { getPKCECodes, getAuthCodeUrl, createCredentialsProvider } =
   OktaCredentialsProviderFactory.createForAuthorizationCodeWithPKCE({
     issuer: 'https://example.okta.com/oauth2/default',
     clientId: 'your-client-id',
@@ -61,13 +103,21 @@ const { getAuthCodeUrl, createCredentialsProvider } =
     }
   });
 
-// 1. Send the user's browser to Okta
-const authCodeUrl = await getAuthCodeUrl();
+// 1. Generate the PKCE codes and keep them for this user, for example in their session
+const pkceCodes = await getPKCECodes();
+session.pkceCodes = pkceCodes;
 
-// 2. Okta redirects the browser to redirectUri with `code` and `state` in the query.
-//    Pass that full URL on, for example from your HTTP handler for /redirect:
+// 2. Send the user's browser to Okta
+const authCodeUrl = await getAuthCodeUrl({
+  challenge: pkceCodes.challenge,
+  challengeMethod: pkceCodes.challengeMethod
+});
+
+// 3. Okta redirects the browser to redirectUri with `code` in the query.
+//    In your handler for /redirect, pass it on with the verifier from step 1:
 const provider = createCredentialsProvider({
-  redirectUrl: 'http://localhost:3000/redirect?code=...&state=...'
+  code: request.query.code,
+  verifier: session.pkceCodes.verifier
 });
 
 const client = createClient({
@@ -83,10 +133,11 @@ await client.connect();
 The scopes `openid` and `offline_access` are always requested. Scopes passed in `scopes` are added
 to them.
 
-The state of a sign-in (PKCE verifier, `state` and `nonce`) is kept in memory between
-`getAuthCodeUrl()` and `createCredentialsProvider()`, so both must be called in the same process.
+The package keeps nothing between the steps: your application holds the PKCE codes. The redirect
+can therefore be handled by another process or instance than the one that started the sign-in, as
+long as both can read the session. An authorization code works once.
 
-### Refresh Token
+### Refresh Token grant
 
 Use this when a refresh token was issued earlier, for example by a one-time sign-in, and the
 application runs without a browser. The first access token and every renewal are obtained with the
