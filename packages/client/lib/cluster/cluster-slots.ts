@@ -512,6 +512,11 @@ export default class RedisClusterSlots<
 
         if (!inUse && node.client) {
           this.#reconnectionTracker.removeClient(node.client._clientId);
+          // Never-sent commands in the offline queue never went on the wire, so
+          // they can follow the slots to the new owner. destroy() would flush
+          // them with DisconnectsClientError (#3735). Already-sent commands stay
+          // on this client and keep that flush behavior.
+          this.#relocateUnsentCommands(node.client);
           node.client.destroy();
           node.client = undefined;
         }
@@ -550,6 +555,43 @@ export default class RedisClusterSlots<
       // after destroy() nobody may be listening for 'error' any more
       if (this.#isOpen) this.#emit('error', err);
       return false;
+    }
+  }
+
+  /**
+   * Moves never-sent commands off a client that's about to be destroyed onto
+   * their current slot owners. Mirrors the full-node-loss path in
+   * `#handleSmigrated`: the queued tail of a chain whose head is already in
+   * `#waitingForReply`, commands with no resolvable slot owner, and commands
+   * whose destination has no client are rejected with DisconnectsClientError.
+   * Already-sent commands stay on the source queue for `destroy()` to flush.
+   */
+  #relocateUnsentCommands(sourceClient: RedisClientType<M, F, S, RESP, TYPE_MAPPING>) {
+    const remainingCommands = sourceClient._getQueue().extractAllCommands();
+    if (remainingCommands.length === 0) return;
+
+    const chainInExecution = sourceClient._getQueue().chainInExecution;
+    const { inFlightChainTail, relocatable } = splitInFlightChainTail(remainingCommands, chainInExecution);
+
+    if (inFlightChainTail.length > 0) {
+      sourceClient._getQueue().rejectCommands(inFlightChainTail, new DisconnectsClientError());
+    }
+
+    if (relocatable.length === 0) return;
+
+    const { byDestination, unrouted } = groupCommandsByDestination(relocatable, this.slots);
+
+    if (unrouted.length > 0) {
+      sourceClient._getQueue().rejectCommands(unrouted, new DisconnectsClientError());
+    }
+
+    for (const [destNode, commands] of byDestination) {
+      if (destNode.client) {
+        destNode.client._getQueue().prependCommandsToWrite(commands);
+        destNode.client._unpause();
+      } else {
+        sourceClient._getQueue().rejectCommands(commands, new DisconnectsClientError());
+      }
     }
   }
 

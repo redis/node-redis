@@ -8,7 +8,8 @@ import RedisClusterSlots, { groupCommandsByDestination, splitInFlightChainTail }
 import type { MasterNode, Shard, ShardNode } from './cluster-slots';
 import type { CommandToWrite } from '../client/commands-queue';
 import { PUBSUB_TYPE } from '../client/pub-sub';
-import { ClientClosedError, SocketClosedUnexpectedlyError, TimeoutError } from '../errors';
+import RedisCommandsQueue from '../client/commands-queue';
+import { ClientClosedError, DisconnectsClientError, SocketClosedUnexpectedlyError, TimeoutError } from '../errors';
 import { SMIGRATED_EVENT, type SMigratedEvent } from '../client/enterprise-maintenance-manager';
 
 describe('RedisClusterSlots', () => {
@@ -1703,6 +1704,189 @@ describe('RedisClusterSlots', () => {
         slots?.destroy();
         await serverA.close();
         await serverB.close();
+      }
+    });
+  });
+
+  describe('relocating unsent commands when discovery retires a node (#3735)', () => {
+    // A node planted at another address is not in this one-shard topology, so
+    // rediscover() destroys it in the "Keep only the nodes that are still in use" loop.
+    let mockServer: net.Server;
+    let mockPort: number;
+
+    before(async () => {
+      mockServer = net.createServer(socket => {
+        socket.on('data', chunk => {
+          const text = chunk.toString();
+          if (/CLUSTER\r\n\$5\r\nSLOTS/i.test(text)) {
+            const port = String(mockPort);
+            socket.write(
+              `*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$9\r\n127.0.0.1\r\n:${port}\r\n$5\r\nnode1\r\n`
+            );
+            return;
+          }
+          socket.write('+OK\r\n');
+        });
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        mockServer.on('error', reject);
+        mockServer.listen(0, '127.0.0.1', () => {
+          mockPort = (mockServer.address() as net.AddressInfo).port;
+          resolve();
+        });
+      });
+    });
+
+    after(done => mockServer.close(done));
+
+    type TestSlots = RedisClusterSlots<
+      Record<string, never>,
+      Record<string, never>,
+      Record<string, never>,
+      2,
+      Record<string, never>
+    >;
+
+    function createSlots() {
+      return new RedisClusterSlots({
+        rootNodes: [{ socket: { host: '127.0.0.1', port: mockPort } }],
+        defaults: {
+          socket: { reconnectStrategy: false, connectTimeout: 500 },
+          disableClientInfo: true,
+        },
+        minimizeConnections: true,
+        RESP: 2 as const,
+      }, () => true, 'test-cluster') as TestSlots;
+    }
+
+    function plantRetiredNode(slots: TestSlots, queue: RedisCommandsQueue) {
+      const retiredClient = {
+        _clientId: 'retired-node',
+        destroy() {
+          // Same as RedisClient.destroy(): flush whatever is still on this queue.
+          queue.flushAll(new DisconnectsClientError());
+        },
+        _getQueue: () => queue,
+        _unpause: () => {},
+      };
+      slots.nodeByAddress.set('127.0.0.1:9999', {
+        address: '127.0.0.1:9999',
+        host: '127.0.0.1',
+        port: 9999,
+        id: 'retired',
+        readonly: false,
+        client: retiredClient,
+      } as unknown as ShardNode<
+        Record<string, never>,
+        Record<string, never>,
+        Record<string, never>,
+        2,
+        Record<string, never>
+      >);
+      return retiredClient;
+    }
+
+    it('prepends never-sent queued commands onto the new slot owner instead of rejecting them', async function () {
+      this.timeout(5000);
+
+      const slots = createSlots();
+      await slots.connect();
+
+      try {
+        const dest = slots.masters[0];
+        const destClient = await slots.nodeClient(dest);
+        const destQueue = destClient._getQueue();
+        const prepended: CommandToWrite[] = [];
+        const originalPrepend = destQueue.prependCommandsToWrite.bind(destQueue);
+        destQueue.prependCommandsToWrite = (commands: CommandToWrite[]) => {
+          prepended.push(...commands);
+          originalPrepend(commands);
+        };
+
+        const retiredQueue = new RedisCommandsQueue(2, null, () => {}, 'retired-node');
+        plantRetiredNode(slots, retiredQueue);
+
+        const unsent = retiredQueue.addCommand(['HSET', 'demo', 'during', '1'], { slotNumber: 0 });
+
+        await slots.rediscover();
+
+        assert.equal(slots.nodeByAddress.has('127.0.0.1:9999'), false,
+          'the retired node must be removed from the topology');
+        assert.equal(prepended.length, 1, 'the unsent command must be prepended onto the new slot owner');
+        assert.deepEqual(prepended[0].args, ['HSET', 'demo', 'during', '1']);
+
+        // The relocated command is written by the destination client; the fake
+        // server replies +OK. Before the fix, destroy() flushed it with
+        // DisconnectsClientError and this rejects.
+        assert.equal(await unsent, 'OK');
+      } finally {
+        slots.destroy();
+      }
+    });
+
+    it('still rejects the queued tail of a chain that was already partially sent', async function () {
+      this.timeout(5000);
+
+      const slots = createSlots();
+      await slots.connect();
+
+      try {
+        const dest = slots.masters[0];
+        const destClient = await slots.nodeClient(dest);
+        const destQueue = destClient._getQueue();
+        const prepended: CommandToWrite[] = [];
+        const originalPrepend = destQueue.prependCommandsToWrite.bind(destQueue);
+        destQueue.prependCommandsToWrite = (commands: CommandToWrite[]) => {
+          prepended.push(...commands);
+          originalPrepend(commands);
+        };
+
+        const retiredQueue = new RedisCommandsQueue(2, null, () => {}, 'retired-node');
+        plantRetiredNode(slots, retiredQueue);
+
+        const chainId = Symbol('in-flight MULTI');
+        const multi = retiredQueue.addCommand(['MULTI'], { chainId, slotNumber: 0 });
+        const set = retiredQueue.addCommand(['SET', 'k', 'v'], { chainId, slotNumber: 0 });
+        const exec = retiredQueue.addCommand(['EXEC'], { chainId, slotNumber: 0 });
+        const relocatable = retiredQueue.addCommand(['HSET', 'demo', 'during', '1'], { slotNumber: 0 });
+
+        const writer = retiredQueue.commandsToWrite();
+        writer.next(); // MULTI is now in #waitingForReply; SET/EXEC are the in-flight tail
+
+        await slots.rediscover();
+
+        await assert.rejects(multi, DisconnectsClientError);
+        await assert.rejects(set, DisconnectsClientError);
+        await assert.rejects(exec, DisconnectsClientError);
+
+        assert.equal(prepended.length, 1, 'only the never-sent, unrelated command is relocatable');
+        assert.deepEqual(prepended[0].args, ['HSET', 'demo', 'during', '1']);
+        assert.equal(await relocatable, 'OK');
+      } finally {
+        slots.destroy();
+      }
+    });
+
+    it('still rejects commands already sent and awaiting a reply', async function () {
+      this.timeout(5000);
+
+      const slots = createSlots();
+      await slots.connect();
+
+      try {
+        const retiredQueue = new RedisCommandsQueue(2, null, () => {}, 'retired-node');
+        plantRetiredNode(slots, retiredQueue);
+
+        const inflight = retiredQueue.addCommand(['PING'], { slotNumber: 0 });
+        const writer = retiredQueue.commandsToWrite();
+        writer.next(); // PING is in #waitingForReply, out of extractAllCommands()'s view
+
+        await slots.rediscover();
+
+        await assert.rejects(inflight, DisconnectsClientError);
+      } finally {
+        slots.destroy();
       }
     });
   });
