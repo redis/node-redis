@@ -28,16 +28,6 @@ async function waitFor(condition: () => boolean, what: string) {
 describe('OktaCredentialsProviderFactory', () => {
   let idp: MockIdp;
 
-  // The mock identity provider is served over http, which the Okta SDK refuses by default.
-  // The factory has no parameter for it, so the test-only option of the helper is switched on here.
-  const createHelper = OktaFlowHelper.create;
-  before(() => {
-    OktaFlowHelper.create = params => createHelper({ ...params, allowHTTP: true });
-  });
-  after(() => {
-    OktaFlowHelper.create = createHelper;
-  });
-
   beforeEach(async () => {
     idp = new MockIdp();
     await idp.start();

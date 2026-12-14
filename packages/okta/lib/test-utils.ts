@@ -18,6 +18,7 @@ export class MockIdp {
   readonly #codes = new Map<string, SignIn>();
   readonly #keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
   #server: Server | undefined;
+  #port = 0;
   #issued = 0;
   #refreshToken = '';
   /** The scopes the user granted in the sign-in the refresh token comes from. */
@@ -38,9 +39,9 @@ export class MockIdp {
   /** When set, ID tokens carry this nonce and not the one of the authorization request. */
   idTokenNonce: string | undefined;
 
+  /** An `https` URL on a made-up host. Requests for it reach this server, see `MOCK_HOST`. */
   get issuer(): string {
-    const { port } = this.#server!.address() as AddressInfo;
-    return `http://localhost:${port}/oauth2/default`;
+    return `https://mock-idp-${this.#port}.test/oauth2/default`;
   }
 
   /** Issues a refresh token as an earlier sign-in with the given scopes would have, and returns it. */
@@ -82,6 +83,7 @@ export class MockIdp {
       send(404, { error: 'not_found' });
     });
     await new Promise<void>(resolve => this.#server!.listen(0, 'localhost', resolve));
+    this.#port = (this.#server.address() as AddressInfo).port;
   }
 
   async stop(): Promise<void> {
@@ -226,6 +228,29 @@ function oauthError(error: string, description: string): [number, unknown] {
 }
 
 const KEY_ID = 'mock-key';
+
+/**
+ * The identity provider library accepts only `https` issuers, and the mock is a plain `http`
+ * server. So that the package needs no option for insecure issuers, the mock gives itself an
+ * `https` issuer on a made-up host, and the `fetch` of the test process sends requests for such a
+ * host to the mock's port.
+ */
+const MOCK_HOST = /^mock-idp-(\d+)\.test$/;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const port = MOCK_HOST.exec(url.hostname)?.[1];
+  if (port === undefined) return realFetch(input, init);
+
+  const target = `http://localhost:${port}${url.pathname}${url.search}`;
+  if (!(input instanceof Request)) return realFetch(target, init);
+  return realFetch(target, {
+    method: input.method,
+    headers: input.headers,
+    body: input.body === null ? undefined : await input.arrayBuffer(),
+    signal: input.signal
+  });
+};
 
 /** Builds an unsigned, JWT-shaped token with the given claims. */
 export function jwt(claims: Record<string, unknown>): string {

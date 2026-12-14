@@ -234,6 +234,9 @@ function nonceOf(challenge: string): string {
 /**
  * This class wraps the `OAuth2Client` and `AuthorizationCodeFlow` of the Okta SDK for the flows
  * of `OktaCredentialsProviderFactory`.
+ * It is not part of the package's public API.
+ *
+ * @internal
  */
 export class OktaFlowHelper {
   #client: Promise<InstanceType<OktaSdk['foundation']['OAuth2Client']>> | undefined;
@@ -242,16 +245,14 @@ export class OktaFlowHelper {
     readonly issuer: string,
     readonly clientId: string,
     readonly scopes: string[],
-    readonly redirectUri: string | undefined,
-    readonly allowHTTP: boolean
+    readonly redirectUri: string | undefined
   ) {}
 
   #getClient() {
     this.#client ??= loadOktaSdk().then(({ foundation }) => new foundation.OAuth2Client({
       baseURL: this.issuer,
       clientId: this.clientId,
-      scopes: this.scopes,
-      allowHTTP: this.allowHTTP
+      scopes: this.scopes
     }));
     this.#client.catch(() => { this.#client = undefined; });
     return this.#client;
@@ -349,19 +350,12 @@ export class OktaFlowHelper {
     clientId: string;
     redirectUri?: string;
     scopes?: string[];
-    /**
-     * TEST ONLY. Allows an `http://` issuer, so that tests can run against a local mock identity
-     * provider. Okta issuers are always `https://`; do not set this in an application.
-     * @internal
-     */
-    allowHTTP?: boolean;
   }): OktaFlowHelper {
     return new OktaFlowHelper(
       params.issuer,
       params.clientId,
       params.scopes ?? REQUIRED_SCOPES,
-      params.redirectUri,
-      params.allowHTTP ?? false
+      params.redirectUri
     );
   }
 }

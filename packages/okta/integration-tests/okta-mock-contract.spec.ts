@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { setTimeout } from 'node:timers/promises';
-import { OktaCredentialsProviderFactory, OktaFlowHelper } from '../lib/okta-credentials-provider-factory';
+import { OktaCredentialsProviderFactory } from '../lib/okta-credentials-provider-factory';
 import { MockIdp } from '../lib/test-utils';
 
 /**
@@ -273,18 +273,12 @@ describe('The mock identity provider behaves like Okta for the Refresh Token gra
     const idp = new MockIdp();
     let target: Target;
 
-    // the mock is served over http, which the Okta SDK refuses unless told otherwise
-    const createHelper = OktaFlowHelper.create;
     before(async () => {
-      OktaFlowHelper.create = params => createHelper({ ...params, allowHTTP: true });
       idp.rotateRefreshTokens = false;
       await idp.start();
       target = { issuer: idp.issuer, clientId: idp.clientId, refreshToken: idp.issueRefreshToken(), username: idp.sub };
     });
-    after(async () => {
-      OktaFlowHelper.create = createHelper;
-      await idp.stop();
-    });
+    after(() => idp.stop());
 
     contract(() => target);
   });

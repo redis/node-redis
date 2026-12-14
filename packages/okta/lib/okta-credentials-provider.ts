@@ -37,8 +37,6 @@ export const SUB_CREDENTIALS_MAPPER = (token: OktaToken): BasicAuth => {
   };
 };
 
-export const DEFAULT_CREDENTIALS_MAPPER = SUB_CREDENTIALS_MAPPER;
-
 /**
  * Reads the claims of a JWT access token without verifying it. Redis verifies the token.
  */
