@@ -186,7 +186,7 @@ export class TokenManager<T> {
       delay += jitterAmount;
     }
 
-    let result = Math.max(0, Math.floor(delay));
+    const result = Math.max(0, Math.floor(delay));
 
     return result;
   }
@@ -204,7 +204,8 @@ export class TokenManager<T> {
       return isRetryable(error, this.retryAttempt);
     }
 
-    return false;
+    // The documented default: retry all errors when no classifier is provided.
+    return true;
   }
 
   public isRunning(): boolean {

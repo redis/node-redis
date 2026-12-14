@@ -423,6 +423,59 @@ describe('TokenManager', () => {
         disposable?.dispose();
       });
 
+      it('should retry all errors when no isRetryable classifier is provided (issue #3726)', async () => {
+        const networkDelay = 20;
+        const tokenTtl = 100;
+
+        const config: TokenManagerConfig = {
+          expirationRefreshRatio: 0.8,
+          retry: {
+            maxAttempts: 3,
+            initialDelayMs: 100,
+            maxDelayMs: 1000,
+            backoffMultiplier: 2,
+            jitterPercentage: 0
+          }
+        };
+
+        const identityProvider = new ErrorSimulatingProvider(
+          [
+            'initial-token',
+            new Error('Transient identity provider failure'),
+            'recovery-token'
+          ],
+          networkDelay,
+          tokenTtl
+        );
+
+        const manager = new TokenManager(identityProvider, config);
+        const listener = new TestListener();
+        const disposable = manager.start(listener);
+
+        // Wait for initial token
+        await delay(networkDelay);
+        assert.equal(listener.receivedTokens.length, 1, 'Should receive initial token');
+
+        // Let the refresh fire and fail
+        await delay(80);
+        await delay(networkDelay);
+
+        assert.equal(listener.errors.length, 1, 'Should have first error');
+        assert.equal(listener.errors[0].isRetryable, true, 'Missing classifier must default to retryable');
+        assert.equal(manager.isRunning(), true, 'Should continue running during retry');
+
+        // Advance past the retry delay and let the retry succeed
+        await delay(100);
+        await delay(networkDelay);
+
+        assert.equal(listener.receivedTokens.length, 2, 'Should receive recovery token');
+        assert.equal(listener.receivedTokens[1].value, 'recovery-token', 'Should have correct recovery token');
+        assert.equal(manager.isRunning(), true, 'Should continue running after recovery');
+        assert.equal(identityProvider.getRequestCount(), 3, 'Should have made exactly 3 requests');
+
+        disposable?.dispose();
+      });
+
       it('should stop after max retries exceeded', async () => {
         const networkDelay = 20;
         const tokenTtl = 100;
