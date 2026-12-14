@@ -16,7 +16,7 @@ import { Tail } from './generic-transformers';
  * @property TRIM.strategy - Trim strategy: MAXLEN (by length) or MINID (by ID)
  * @property TRIM.strategyModifier - Exact ('=') or approximate ('~') trimming
  * @property TRIM.threshold - Maximum stream length or minimum ID to retain
- * @property TRIM.limit - Maximum number of entries to trim in one call
+ * @property TRIM.limit - Maximum number of entries to trim in one call (requires strategyModifier '~')
  * @property TRIM.policy - Policy to apply when trimming entries (optional, defaults to KEEPREF)
  */
 export interface XAddOptions {
@@ -31,18 +31,41 @@ export interface XAddOptions {
     pid: RedisArgument;
     iid: RedisArgument;
   };
-  TRIM?: {
-    /**
-     * Required by the XADD grammar: without MAXLEN or MINID the server parses
-     * the threshold as the entry ID instead of trimming.
-     */
-    strategy: 'MAXLEN' | 'MINID';
-    strategyModifier?: '=' | '~';
-    threshold: number;
-    limit?: number;
-    /** added in 8.6 */
-    policy?: StreamDeletionPolicy;
-  };
+  TRIM?: XAddTrimExactOptions | XAddTrimApproximateOptions;
+}
+
+/**
+ * Exact XADD trimming. The server rejects LIMIT without the approximate
+ * modifier ("syntax error, LIMIT cannot be used without the special ~ option"),
+ * so `limit` is not allowed here.
+ */
+export interface XAddTrimExactOptions {
+  /**
+   * Required by the XADD grammar: without MAXLEN or MINID the server parses
+   * the threshold as the entry ID instead of trimming.
+   */
+  strategy: 'MAXLEN' | 'MINID';
+  strategyModifier?: '=';
+  threshold: number;
+  limit?: never;
+  /** added in 8.6 */
+  policy?: StreamDeletionPolicy;
+}
+
+/**
+ * Approximate ('~') XADD trimming, the only form that accepts LIMIT.
+ */
+export interface XAddTrimApproximateOptions {
+  /**
+   * Required by the XADD grammar: without MAXLEN or MINID the server parses
+   * the threshold as the entry ID instead of trimming.
+   */
+  strategy: 'MAXLEN' | 'MINID';
+  strategyModifier: '~';
+  threshold: number;
+  limit?: number;
+  /** added in 8.6 */
+  policy?: StreamDeletionPolicy;
 }
 
 /**

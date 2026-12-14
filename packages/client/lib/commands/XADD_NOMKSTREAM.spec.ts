@@ -77,11 +77,12 @@ describe('XADD NOMKSTREAM', () => {
         }, {
           TRIM: {
             strategy: 'MAXLEN',
+            strategyModifier: '~',
             threshold: 1000,
             limit: 1
           }
         }),
-        ['XADD', 'key', 'NOMKSTREAM', 'MAXLEN', '1000', 'LIMIT', '1', '*', 'field', 'value']
+        ['XADD', 'key', 'NOMKSTREAM', 'MAXLEN', '~', '1000', 'LIMIT', '1', '*', 'field', 'value']
       );
     });
 
