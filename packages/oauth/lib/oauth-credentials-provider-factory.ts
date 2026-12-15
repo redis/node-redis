@@ -86,11 +86,11 @@ export type ClientAuthenticationMethod = 'client_secret_post' | 'client_secret_b
 
 /**
  * The most important part of the RetryPolicy is the `isRetryable` function. This function is used to determine if a request should be retried based
- * on the error returned from the identity provider. The default is to retry on network errors only.
+ * on the error returned from the identity provider. The default is to retry a request that could not be sent or was
+ * not answered in time, and a request that the server answered with HTTP 429 or 5xx.
  */
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
-  // currently only retry on network errors
-  isRetryable: (error: unknown) => isNetworkError(error),
+  isRetryable,
   maxAttempts: 10,
   initialDelayMs: 100,
   maxDelayMs: 100000,
@@ -104,14 +104,36 @@ export const DEFAULT_TOKEN_MANAGER_CONFIG: TokenManagerConfig = {
 }
 
 /**
- * `openid-client` sends its requests with `fetch`. In Node a request that could not be sent fails
- * with a `TypeError` whose message is `fetch failed`. A request the server did not answer in time
- * (30 seconds) fails with an error of the library whose code is `OAUTH_TIMEOUT`.
+ * The errors of a token request that are worth another attempt. Every other error is final: the
+ * server refused the request, and it would refuse it again.
  */
-function isNetworkError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return (error instanceof TypeError && error.message === 'fetch failed') ||
-    (error as { code?: unknown }).code === 'OAUTH_TIMEOUT';
+const RETRYABLE_ERRORS: Array<(error: Error) => boolean> = [
+  // The request could not be sent. `openid-client` sends with `fetch`, which fails with this
+  // error in Node.
+  error => error instanceof TypeError && error.message === 'fetch failed',
+  // The server did not answer in time (30 seconds)
+  error => (error as { code?: unknown }).code === 'OAUTH_TIMEOUT',
+  // The server limits the rate of requests (429), or failed on its side (5xx)
+  error => {
+    const status = httpStatusOf(error);
+    return status !== undefined && (status === 429 || status >= 500);
+  }
+];
+
+function isRetryable(error: unknown): boolean {
+  return error instanceof Error && RETRYABLE_ERRORS.some(matches => matches(error));
+}
+
+/**
+ * The HTTP status of the reply an error stands for, when it stands for one.
+ */
+function httpStatusOf(error: Error): number | undefined {
+  // the reply was an OAuth error
+  if (error instanceof OAuthTokenError) return error.status;
+  // The reply was something else, for example the error page of a proxy. `openid-client` puts
+  // such a reply into the `cause` of its error.
+  if (error.cause instanceof Response) return error.cause.status;
+  return undefined;
 }
 
 /**

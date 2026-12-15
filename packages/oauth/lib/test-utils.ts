@@ -33,6 +33,13 @@ export class MockIdp {
   optionalScopes = ['redis'];
   /** When set, token requests are answered with this OAuth error. */
   tokenError: string | undefined;
+  /** The HTTP status of the reply when `tokenError` is set. */
+  tokenErrorStatus = 400;
+  /**
+   * When set, token requests are answered with this HTTP status and a page that is not an OAuth
+   * reply, as a proxy in front of the server does when the server is down.
+   */
+  outage: number | undefined;
   /** When true, `expires_in` is left out of the token reply. */
   omitExpiresIn = false;
   /** When set, the discovery document is answered with this status. */
@@ -69,6 +76,10 @@ export class MockIdp {
         const form = Object.fromEntries(new URLSearchParams(await readBody(req)));
         const client = clientOf(req, form);
         this.tokenRequests.push({ ...form, authentication: client.authentication });
+        if (this.outage) {
+          res.writeHead(this.outage, { 'Content-Type': 'text/html' });
+          return res.end('<html><body>The server is temporarily unavailable.</body></html>');
+        }
         return send(...this.#token(form, client));
       }
       send(404, { error: 'not_found' });
@@ -112,7 +123,7 @@ export class MockIdp {
     if (form.grant_type !== 'client_credentials') {
       return oauthError(400, 'unsupported_grant_type', 'Unsupported grant_type');
     }
-    if (this.tokenError) return oauthError(400, this.tokenError, 'Refused by the test.');
+    if (this.tokenError) return oauthError(this.tokenErrorStatus, this.tokenError, 'Refused by the test.');
 
     const requested = form.scope ? form.scope.split(' ') : [];
     const unknown = requested.filter(scope => !this.defaultScopes.includes(scope) && !this.optionalScopes.includes(scope));

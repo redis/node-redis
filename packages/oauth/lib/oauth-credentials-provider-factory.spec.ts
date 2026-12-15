@@ -250,10 +250,10 @@ describe('OAuthCredentialsProviderFactory', () => {
       assert.deepEqual(unhandled, []);
     });
 
-    it('retries a renewal that could not be sent, with the default retry policy', async () => {
+    /** A provider with the default retry policy, sped up, that renews 100 ms after each token. */
+    function createWithRetries(retried: string[]) {
       idp.expiresIn = 5;
-      const retried: string[] = [];
-      const provider = OAuthCredentialsProviderFactory.createForClientCredentials({
+      return OAuthCredentialsProviderFactory.createForClientCredentials({
         issuer: idp.issuer,
         clientId: idp.clientId,
         clientSecret: idp.clientSecret,
@@ -263,6 +263,44 @@ describe('OAuthCredentialsProviderFactory', () => {
           retry: { ...DEFAULT_RETRY_POLICY, initialDelayMs: 10, maxDelayMs: 20 }
         }
       });
+    }
+
+    const TEMPORARY_REPLIES: Array<[string, () => void, () => void]> = [
+      ['limits the rate of requests (HTTP 429)',
+        () => { idp.tokenError = 'slow_down'; idp.tokenErrorStatus = 429; },
+        () => { idp.tokenError = undefined; }],
+      ['is temporarily unavailable (HTTP 503)',
+        () => { idp.tokenError = 'temporarily_unavailable'; idp.tokenErrorStatus = 503; },
+        () => { idp.tokenError = undefined; }],
+      ['is down behind a proxy (HTTP 502, not an OAuth reply)',
+        () => { idp.outage = 502; },
+        () => { idp.outage = undefined; }]
+    ];
+
+    for (const [what, fail, recover] of TEMPORARY_REPLIES) {
+      it(`retries a renewal while the server ${what}, with the default retry policy`, async () => {
+        const retried: string[] = [];
+        const provider = createWithRetries(retried);
+        const listener = new TestListener();
+
+        const [, disposable] = await provider.subscribe(listener);
+        try {
+          fail();
+          await waitFor(() => retried.length >= 2, 'two retries');
+          // the server answers again, and the renewal goes through
+          recover();
+          await waitFor(() => listener.credentials.length >= 1, 'the renewed token');
+        } finally {
+          disposable.dispose();
+        }
+
+        assert.deepEqual(listener.errors, []);
+      });
+    }
+
+    it('retries a renewal that could not be sent, with the default retry policy', async () => {
+      const retried: string[] = [];
+      const provider = createWithRetries(retried);
       const listener = new TestListener();
 
       const [, disposable] = await provider.subscribe(listener);
@@ -305,8 +343,15 @@ describe('DEFAULT_RETRY_POLICY', () => {
     assert.equal(isRetryable(Object.assign(new Error('operation timed out'), { code: 'OAUTH_TIMEOUT' })), true);
   });
 
+  it('retries a request that the server answered with HTTP 429 or 5xx', () => {
+    assert.equal(isRetryable(new OAuthTokenError('slow_down', undefined, 429)), true);
+    assert.equal(isRetryable(new OAuthTokenError('temporarily_unavailable', undefined, 503)), true);
+    assert.equal(isRetryable(new Error('unexpected HTTP response status code', { cause: new Response('', { status: 502 }) })), true);
+  });
+
   it('does not retry other errors', () => {
     assert.equal(isRetryable(new OAuthTokenError('invalid_client', undefined, 401)), false);
+    assert.equal(isRetryable(new Error('unexpected HTTP response status code', { cause: new Response('', { status: 404 }) })), false);
     assert.equal(isRetryable(new TypeError('something else')), false);
     assert.equal(isRetryable('fetch failed'), false);
   });
