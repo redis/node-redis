@@ -984,10 +984,10 @@ export default class RedisClient<
 
       if (cp && cp.type === 'async-credentials-provider') {
         const credentials = await cp.credentials();
-        if (credentials.password) {
+        if (credentials.username || credentials.password) {
           hello.AUTH = {
             username: credentials.username ?? 'default',
-            password: credentials.password
+            password: credentials.password ?? ''
           };
         }
       }
@@ -997,10 +997,10 @@ export default class RedisClient<
           await this.#subscribeForStreamingCredentials(cp);
         this.#replaceCredentialsSubscription(disposable);
 
-        if (credentials.password) {
+        if (credentials.username || credentials.password) {
           hello.AUTH = {
             username: credentials.username ?? 'default',
-            password: credentials.password
+            password: credentials.password ?? ''
           };
         }
       }
