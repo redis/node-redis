@@ -556,7 +556,7 @@ describe('RedisCommandsQueue', () => {
       promise.catch(() => {});
 
       const [command] = source.extractAllCommands();
-      source.rejectCommands([command], new DisconnectsClientError());
+      source.rejectCommands([command], sent => new DisconnectsClientError(sent));
 
       await assert.rejects(promise, DisconnectsClientError);
       assert.strictEqual(source.extractAllCommands().length, 0);
@@ -572,7 +572,7 @@ describe('RedisCommandsQueue', () => {
       source.addCommand(['KEEP'], { slotNumber: 2 });
 
       const [command] = source.extractCommandsForSlots(new Set([1]));
-      source.rejectCommands([command], new DisconnectsClientError());
+      source.rejectCommands([command], sent => new DisconnectsClientError(sent));
 
       await assert.rejects(promise, DisconnectsClientError);
       assert.strictEqual(source.extractAllCommands().length, 1);
@@ -608,17 +608,81 @@ describe('RedisCommandsQueue', () => {
 
       // cluster-slots.ts rejects the queued tail explicitly, since it can't
       // be safely relocated to another node...
-      queue.rejectCommands(remaining, new DisconnectsClientError());
+      queue.rejectCommands(remaining, sent => new DisconnectsClientError(sent));
 
       // ...then destroy()'s call to flushAll() rejects whatever's left in
       // #waitingForReply - the already-sent MULTI and SET.
-      queue.flushAll(new DisconnectsClientError());
+      queue.flushAll(sent => new DisconnectsClientError(sent));
 
       await Promise.all([
         assert.rejects(multiPromise, DisconnectsClientError),
         assert.rejects(setPromise, DisconnectsClientError),
         assert.rejects(execPromise, DisconnectsClientError),
       ]);
+    });
+  });
+
+  describe('DisconnectsClientError sent', () => {
+    const disconnects = (sent: boolean) => new DisconnectsClientError(sent);
+
+    async function sentOf(promise: Promise<unknown>) {
+      const err = await promise.then(
+        () => assert.fail('expected a rejection'),
+        (err: unknown) => err
+      );
+      assert.ok(err instanceof DisconnectsClientError);
+      return err.sent;
+    }
+
+    function addMulti(queue: RedisCommandsQueue) {
+      const chainId = Symbol('MULTI Chain');
+      return [['MULTI'], ['SET', 'k', 'v'], ['EXEC']].map(args => queue.addCommand(args, { chainId }));
+    }
+
+    it('flushAll marks written commands as sent and queued commands as not sent', async () => {
+      const queue = createQueue();
+      const written = queue.addCommand(['PING']);
+      const queued = queue.addCommand(['PING']);
+      queue.commandsToWrite().next();
+
+      queue.flushAll(disconnects);
+
+      assert.deepStrictEqual(await Promise.all([sentOf(written), sentOf(queued)]), [true, false]);
+    });
+
+    it('flushAll marks every command of a partly written chain as sent', async () => {
+      const queue = createQueue();
+      const chain = addMulti(queue);
+      const after = queue.addCommand(['PING']);
+      queue.commandsToWrite().next();
+
+      queue.flushAll(disconnects);
+
+      assert.deepStrictEqual(await Promise.all([...chain, after].map(sentOf)), [true, true, true, false]);
+    });
+
+    it('flushAll marks a batch as not sent when none of it was written', async () => {
+      const queue = createQueue();
+      const batch = queue.addBatch(
+        [{ args: ['MULTI'] }, { args: ['SET', 'k', 'v'] }, { args: ['EXEC'] }],
+        { chainId: Symbol('MULTI Chain') }
+      );
+
+      queue.flushAll(disconnects);
+
+      assert.deepStrictEqual(await Promise.all(batch.map(sentOf)), [false, false, false]);
+    });
+
+    it('rejectCommands marks the extracted tail of a partly written chain as sent', async () => {
+      const queue = createQueue();
+      const chain = addMulti(queue);
+      const after = queue.addCommand(['PING']);
+      queue.commandsToWrite().next();
+
+      queue.rejectCommands(queue.extractAllCommands(), disconnects);
+      queue.flushAll(disconnects);
+
+      assert.deepStrictEqual(await Promise.all([...chain, after].map(sentOf)), [true, true, true, false]);
     });
   });
 
@@ -927,7 +991,7 @@ describe('RedisCommandsQueue', () => {
       const promise = queue.addCommand(['GET', 'k'], { prelude: p });
       written(queue);
 
-      queue.flushAll(new DisconnectsClientError());
+      queue.flushAll(sent => new DisconnectsClientError(sent));
 
       await assert.rejects(promise, DisconnectsClientError);
       assert.strictEqual(outcomes.length, 1);
@@ -1040,7 +1104,7 @@ describe('RedisCommandsQueue', () => {
 
       const sent = queue.addBatch(MULTI, { chainId: Symbol('MULTI Chain'), timeout: 1, onCancel: () => cancelled++ });
       written(queue);
-      queue.flushAll(new DisconnectsClientError());
+      queue.flushAll(sent => new DisconnectsClientError(sent));
       assert.deepStrictEqual(await outcomes(sent), ['DisconnectsClientError', 'DisconnectsClientError', 'DisconnectsClientError']);
       assert.strictEqual(cancelled, 1);
     });
@@ -1229,7 +1293,7 @@ describe('RedisCommandsQueue', () => {
         const queue = createResp2Queue();
         const lost = queue.subscribe(PUBSUB_TYPE.CHANNELS, 'a', () => {});
         drain(queue);
-        queue[flush](new DisconnectsClientError());
+        queue[flush](new DisconnectsClientError(true));
         await assert.rejects(lost!, DisconnectsClientError);
         assert.strictEqual(queue.isPubSubActive, false);
 
@@ -1260,7 +1324,7 @@ describe('RedisCommandsQueue', () => {
       const queue = createQueue();
       const lost = queue.reset(Symbol('reset'));
       drain(queue);
-      queue.flushWaitingForReply(new DisconnectsClientError());
+      queue.flushWaitingForReply(new DisconnectsClientError(true));
       await assert.rejects(lost, DisconnectsClientError);
 
       assert.deepStrictEqual(await monitorOneLine(queue), ['1 [0 127.0.0.1:1] "PING"']);
@@ -1270,7 +1334,7 @@ describe('RedisCommandsQueue', () => {
       const queue = createResp2Queue();
       const lost = queue.reset(Symbol('reset'));
       drain(queue);
-      queue.flushWaitingForReply(new DisconnectsClientError());
+      queue.flushWaitingForReply(new DisconnectsClientError(true));
       await assert.rejects(lost, DisconnectsClientError);
 
       const subscribed = queue.subscribe(PUBSUB_TYPE.CHANNELS, 'a', () => {});
