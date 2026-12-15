@@ -87,6 +87,14 @@ export class OktaCredentialsProviderFactory {
               await authFlow.acquireTokenByCode(pkceParams) :
               await authFlow.acquireTokenByRefreshToken(refreshToken);
             refreshToken = token.refreshToken ?? refreshToken;
+            if (refreshToken === undefined) {
+              // Without this the sign-in would succeed, and the first renewal would fail with
+              // `invalid_grant` for the authorization code, which works once.
+              throw new Error(
+                'Okta returned no refresh token, so the access token cannot be renewed. Enable the ' +
+                'Refresh Token grant on the Okta application and allow the offline_access scope.'
+              );
+            }
             return token;
           }
         );
@@ -191,11 +199,11 @@ export type PKCEParams = {
 
 /**
  * The most important part of the RetryPolicy is the `isRetryable` function. This function is used to determine if a request should be retried based
- * on the error returned from the identity provider. The default is to retry on network errors only.
+ * on the error returned from the identity provider. The default is to retry a request that could not be sent, and a
+ * request that Okta answered with "try again later" (see `OktaUnavailableError`).
  */
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
-  // currently only retry on network errors
-  isRetryable: (error: unknown) => isNetworkError(error),
+  isRetryable,
   maxAttempts: 10,
   initialDelayMs: 100,
   maxDelayMs: 100000,
@@ -209,15 +217,53 @@ export const DEFAULT_TOKEN_MANAGER_CONFIG: TokenManagerConfig = {
 }
 
 /**
- * The Okta SDK sends its requests with `fetch`. In Node a request that could not be sent fails with
- * a `TypeError` whose message is `fetch failed`; the SDK passes that error through unchanged.
- * The SDK's own network error (`APIClientError`, "Network failure: ...") is covered as well.
+ * Okta answered a request with an HTTP status that says "try again later": 429 when it limits
+ * the rate of requests, 5xx when it fails on its side.
  */
-function isNetworkError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return (error instanceof TypeError && error.message === 'fetch failed') ||
-    (error.name === 'APIClientError' && error.message.startsWith('Network failure'));
+export class OktaUnavailableError extends Error {
+  constructor(
+    /** The HTTP status of Okta's reply. */
+    readonly status: number
+  ) {
+    super(`Okta answered with HTTP ${status}`);
+    this.name = 'OktaUnavailableError';
+  }
 }
+
+/**
+ * The errors of a token request that are worth another attempt. Every other error is final: Okta
+ * refused the request, and it would refuse it again.
+ */
+const RETRYABLE_ERRORS: Array<(error: Error) => boolean> = [
+  // The request could not be sent. The SDK sends with `fetch`, which fails with this error in Node.
+  error => error instanceof TypeError && error.message === 'fetch failed',
+  // Okta limits the rate of requests, or failed on its side
+  error => error instanceof OktaUnavailableError
+];
+
+function isRetryable(error: unknown): boolean {
+  return error instanceof Error && RETRYABLE_ERRORS.some(matches => matches(error));
+}
+
+/**
+ * The `fetch` the SDK sends its requests with. It sends every request unchanged, and turns a
+ * reply with HTTP 429 or 5xx into an `OktaUnavailableError`.
+ *
+ * This works around a limit of the Okta SDK (0.11): its errors do not carry the HTTP status of
+ * Okta's reply. A reply that is not in the OAuth error format, such as Okta's rate limit reply,
+ * surfaces as an error without a status or a usable error code. The retry policy could then not
+ * tell "try again later" from a request that Okta refused for good, and one such reply during a
+ * renewal would stop the token renewal. Here the status is still known.
+ *
+ * It can go when the SDK reports the HTTP status on its errors.
+ */
+const fetchFromOkta: typeof fetch = async (input, init) => {
+  const response = await fetch(input, init);
+  if (response.status === 429 || response.status >= 500) {
+    throw new OktaUnavailableError(response.status);
+  }
+  return response;
+};
 
 const PKCE_METHOD = 'S256';
 const VERIFIER_NOT_NEEDED = 'not-needed-for-the-authorization-url';
@@ -249,11 +295,18 @@ export class OktaFlowHelper {
   ) {}
 
   #getClient() {
-    this.#client ??= loadOktaSdk().then(({ foundation }) => new foundation.OAuth2Client({
-      baseURL: this.issuer,
-      clientId: this.clientId,
-      scopes: this.scopes
-    }));
+    this.#client ??= loadOktaSdk().then(({ foundation }) => {
+      const client = new foundation.OAuth2Client({
+        baseURL: this.issuer,
+        clientId: this.clientId,
+        scopes: this.scopes
+      });
+      // The SDK documents `fetchImpl` as the way to supply a `fetch`, but the constructor of
+      // `OAuth2Client` (SDK 0.11) drops it when it is passed in, so it is set on the
+      // configuration. See `fetchFromOkta` for why the SDK's requests go through our function.
+      client.configuration.fetchImpl = fetchFromOkta;
+      return client;
+    });
     this.#client.catch(() => { this.#client = undefined; });
     return this.#client;
   }

@@ -1,5 +1,6 @@
 export {
   OktaCredentialsProviderFactory,
+  OktaUnavailableError,
   DEFAULT_RETRY_POLICY,
   DEFAULT_TOKEN_MANAGER_CONFIG,
   type CredentialParams,

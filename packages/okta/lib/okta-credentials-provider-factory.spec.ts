@@ -1,8 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import { BasicAuth, StreamingCredentialsListener } from '@redis/client/dist/lib/authx';
-import { OktaFlowHelper, DEFAULT_RETRY_POLICY, OktaCredentialsProviderFactory } from './okta-credentials-provider-factory';
+import { BasicAuth, RetryPolicy, StreamingCredentialsListener } from '@redis/client/dist/lib/authx';
+import { OktaFlowHelper, DEFAULT_RETRY_POLICY, OktaCredentialsProviderFactory, OktaUnavailableError } from './okta-credentials-provider-factory';
 import { decodeAccessTokenClaims, SUB_CREDENTIALS_MAPPER } from './okta-credentials-provider';
 import { OktaToken } from './okta-identity-provider';
 import { jwt, MockIdp } from './test-utils';
@@ -136,13 +136,22 @@ describe('OktaCredentialsProviderFactory', () => {
 
   describe('createForAuthorizationCodeWithPKCE', () => {
 
-    function create(overrides: { expirationRefreshRatio?: number, scopes?: string[] } = {}) {
+    function create(overrides: {
+      expirationRefreshRatio?: number,
+      scopes?: string[],
+      retry?: RetryPolicy,
+      onRetryableError?: (message: string) => void
+    } = {}) {
       return OktaCredentialsProviderFactory.createForAuthorizationCodeWithPKCE({
         issuer: idp.issuer,
         clientId: 'client-id',
         redirectUri: REDIRECT_URI,
         scopes: overrides.scopes,
-        tokenManagerConfig: { expirationRefreshRatio: overrides.expirationRefreshRatio ?? 0.7 }
+        onRetryableError: overrides.onRetryableError,
+        tokenManagerConfig: {
+          expirationRefreshRatio: overrides.expirationRefreshRatio ?? 0.7,
+          retry: overrides.retry
+        }
       });
     }
 
@@ -291,6 +300,45 @@ describe('OktaCredentialsProviderFactory', () => {
       assert.deepEqual(listener.credentials, []);
     });
 
+    for (const [status, what] of [[429, 'limits the rate of requests'], [503, 'is temporarily unavailable']] as const) {
+      it(`retries a renewal while Okta ${what} (HTTP ${status}), with the default retry policy`, async () => {
+        idp.expiresIn = 5;
+        const retried: string[] = [];
+        const flow = create({
+          expirationRefreshRatio: 0.02,
+          retry: { ...DEFAULT_RETRY_POLICY, initialDelayMs: 10, maxDelayMs: 20 },
+          onRetryableError: message => retried.push(message)
+        });
+        const provider = flow.createCredentialsProvider(await signIn(flow));
+        const listener = new TestListener();
+
+        const [, disposable] = await provider.subscribe(listener);
+        try {
+          idp.tokenStatus = status;
+          await waitFor(() => retried.length >= 2, 'two retries');
+          // Okta answers again, and the renewal goes through
+          idp.tokenStatus = undefined;
+          await waitFor(() => listener.credentials.length >= 1, 'the renewed token');
+        } finally {
+          disposable.dispose();
+        }
+
+        assert.match(retried[0], new RegExp(`HTTP ${status}`));
+        assert.deepEqual(listener.errors, []);
+      });
+    }
+
+    it('fails the sign-in when Okta returns no refresh token, and does not use the code again', async () => {
+      idp.refreshTokenOnSignIn = false;
+      const flow = create();
+
+      await assert.rejects(
+        flow.createCredentialsProvider(await signIn(flow)).subscribe(new TestListener()),
+        /Okta returned no refresh token/
+      );
+      assert.deepEqual(idp.tokenRequests.map(r => r.grant_type), ['authorization_code']);
+    });
+
     it('reports a renewal that could not be sent to the listener, and leaves no unhandled rejection', async () => {
       idp.expiresIn = 5;
       const flow = create({ expirationRefreshRatio: 0.02 });
@@ -414,10 +462,9 @@ describe('DEFAULT_RETRY_POLICY', () => {
     assert.equal(DEFAULT_RETRY_POLICY.isRetryable!(new TypeError('fetch failed'), 1), true);
   });
 
-  it('retries the network error of the Okta SDK', () => {
-    const error = new Error('Network failure: request failed to send');
-    error.name = 'APIClientError';
-    assert.equal(DEFAULT_RETRY_POLICY.isRetryable!(error, 1), true);
+  it('retries a request that Okta answered with "try again later"', () => {
+    assert.equal(DEFAULT_RETRY_POLICY.isRetryable!(new OktaUnavailableError(429), 1), true);
+    assert.equal(DEFAULT_RETRY_POLICY.isRetryable!(new OktaUnavailableError(503), 1), true);
   });
 
   it('does not retry other errors', () => {

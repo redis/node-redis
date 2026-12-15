@@ -36,6 +36,17 @@ export class MockIdp {
    * and the reply to a refresh carries the same one again, as Okta does.
    */
   rotateRefreshTokens = true;
+  /**
+   * When set, token requests are answered with this HTTP status: 429 when Okta limits the rate of
+   * requests, 5xx when it fails on its side. Such a reply of a real Okta org was not observed, so
+   * the body is the error format of the Okta API with the documented rate limit error.
+   */
+  tokenStatus: number | undefined;
+  /**
+   * When false, a sign-in returns no refresh token, as Okta does for an application without the
+   * Refresh Token grant.
+   */
+  refreshTokenOnSignIn = true;
   /** When set, ID tokens carry this nonce and not the one of the authorization request. */
   idTokenNonce: string | undefined;
 
@@ -78,6 +89,15 @@ export class MockIdp {
       if (path.endsWith('/v1/token') && req.method === 'POST') {
         const form = Object.fromEntries(new URLSearchParams(await readBody(req)));
         this.tokenRequests.push(form);
+        if (this.tokenStatus) {
+          return send(this.tokenStatus, {
+            errorCode: 'E0000047',
+            errorSummary: 'API call exceeded rate limit due to too many requests.',
+            errorLink: 'E0000047',
+            errorId: 'mock-error-id',
+            errorCauses: []
+          });
+        }
         return send(...this.#token(form));
       }
       send(404, { error: 'not_found' });
@@ -209,12 +229,14 @@ export class MockIdp {
       this.#refreshToken = `refresh-${this.#issued}`;
     }
     const accessToken = this.#accessToken(scopes);
+    const withRefreshToken = scopes.includes('offline_access') &&
+      (form.grant_type !== 'authorization_code' || this.refreshTokenOnSignIn);
     return [200, {
       token_type: 'Bearer',
       expires_in: this.expiresIn,
       access_token: accessToken,
       scope: scopes.join(' '),
-      ...(scopes.includes('offline_access') && { refresh_token: this.#refreshToken }),
+      ...(withRefreshToken && { refresh_token: this.#refreshToken }),
       // Okta issues an ID token with every access token that has the `openid` scope
       ...(scopes.includes('openid') && { id_token: this.#idToken(signIn?.nonce ?? null, accessToken) })
     }];
