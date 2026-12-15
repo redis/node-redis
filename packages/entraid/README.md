@@ -39,7 +39,7 @@ The first step to using @redis/entraid is choosing the right credentials provide
 
 ```typescript
 import { createClient } from '@redis/client';
-import { EntraIdCredentialsProviderFactory } from '@redis/entraid';
+import { EntraIdCredentialsProviderFactory, DEFAULT_TOKEN_MANAGER_CONFIG } from '@redis/entraid';
 
 const provider = EntraIdCredentialsProviderFactory.createForClientCredentials({
   clientId: 'your-client-id',
@@ -49,6 +49,7 @@ const provider = EntraIdCredentialsProviderFactory.createForClientCredentials({
     tenantId: 'your-tenant-id'
   },
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     expirationRefreshRatio: 0.8 // Refresh token after 80% of its lifetime
   }
 });
@@ -67,6 +68,7 @@ await client.connect();
 const provider = EntraIdCredentialsProviderFactory.createForSystemAssignedManagedIdentity({
   clientId: 'your-client-id',
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     expirationRefreshRatio: 0.8
   }
 });
@@ -79,6 +81,7 @@ const provider = EntraIdCredentialsProviderFactory.createForUserAssignedManagedI
   clientId: 'your-client-id',
   userAssignedClientId: 'your-user-assigned-client-id',
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     expirationRefreshRatio: 0.8
   }
 });
@@ -101,7 +104,7 @@ Current `@azure/identity` releases need Node 22. On Node 20, install a release t
 ```typescript
 import { createClient } from '@redis/client';
 import { getDefaultAzureCredential } from '@azure/identity';
-import { EntraIdCredentialsProviderFactory, REDIS_SCOPE_DEFAULT } from '@redis/entraid';
+import { EntraIdCredentialsProviderFactory, DEFAULT_TOKEN_MANAGER_CONFIG, REDIS_SCOPE_DEFAULT } from '@redis/entraid';
 
 // Create a DefaultAzureCredential instance
 const credential = getDefaultAzureCredential();
@@ -116,6 +119,7 @@ const provider = EntraIdCredentialsProviderFactory.createForDefaultAzureCredenti
     // Any options you would normally pass to azure's default credential.getToken()
   },
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     expirationRefreshRatio: 0.8
   }
 });
@@ -185,7 +189,9 @@ The provider includes built-in retry mechanisms for transient errors:
 const provider = EntraIdCredentialsProviderFactory.createForClientCredentials({
   // ... other config ...
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     retry: {
+      ...DEFAULT_RETRY_POLICY, // keeps `isRetryable`, without which nothing is retried
       maxAttempts: 3,
       initialDelayMs: 100,
       maxDelayMs: 1000,
