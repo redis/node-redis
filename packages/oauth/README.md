@@ -18,9 +18,6 @@ Secure token-based authentication for Redis clients using any OAuth 2.0 authoriz
 
 `@redis/oauth` is built on [`openid-client`](https://github.com/panva/openid-client).
 
-It is tested against [Keycloak](https://www.keycloak.org/). Other authorization servers follow the
-same standard, but are not part of the tests.
-
 ## Installation
 
 ```bash
@@ -55,13 +52,14 @@ For a person signing in to Okta or Microsoft Entra ID in a browser, see
 
 ```typescript
 import { createClient } from '@redis/client';
-import { OAuthCredentialsProviderFactory } from '@redis/oauth';
+import { OAuthCredentialsProviderFactory, DEFAULT_TOKEN_MANAGER_CONFIG } from '@redis/oauth';
 
 const provider = OAuthCredentialsProviderFactory.createForClientCredentials({
   issuer: 'https://idp.example.com/realms/my-realm',
   clientId: 'your-client-id',
   clientSecret: 'your-client-secret',
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     expirationRefreshRatio: 0.8 // Refresh token after 80% of its lifetime
   }
 });
@@ -96,6 +94,7 @@ const provider = OAuthCredentialsProviderFactory.createForClientCredentials({
   clientAuthentication: 'client_secret_basic',
 
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     expirationRefreshRatio: 0.8
   }
 });
@@ -170,7 +169,8 @@ await client.sendCommand(['EXEC']); // Risk of AUTH command being injected befor
 
 The provider includes built-in retry mechanisms for transient errors. Which errors are retried is
 decided by `isRetryable`; the exported `DEFAULT_RETRY_POLICY` retries requests that could not be
-sent and requests the server did not answer in time:
+sent, requests the server did not answer in time, and requests it answered with HTTP 429 (rate
+limit) or 5xx:
 
 ```typescript
 import { OAuthCredentialsProviderFactory, DEFAULT_RETRY_POLICY } from '@redis/oauth';
@@ -198,4 +198,5 @@ token.
 
 When the authorization server refuses a token request, the error is an `OAuthTokenError`. Its
 `error` is the OAuth error code (for example `invalid_client`), `errorDescription` is the server's
-explanation and `status` is the HTTP status. These errors are not retried.
+explanation and `status` is the HTTP status. These errors are not retried, unless the status is
+429 or 5xx.
