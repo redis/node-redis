@@ -91,7 +91,7 @@ The steps are the same as with `@redis/entraid`:
 
 ```typescript
 import { createClient } from '@redis/client';
-import { OktaCredentialsProviderFactory } from '@redis/okta';
+import { OktaCredentialsProviderFactory, DEFAULT_TOKEN_MANAGER_CONFIG } from '@redis/okta';
 
 const { getPKCECodes, getAuthCodeUrl, createCredentialsProvider } =
   OktaCredentialsProviderFactory.createForAuthorizationCodeWithPKCE({
@@ -99,6 +99,7 @@ const { getPKCECodes, getAuthCodeUrl, createCredentialsProvider } =
     clientId: 'your-client-id',
     redirectUri: 'http://localhost:3000/redirect',
     tokenManagerConfig: {
+      ...DEFAULT_TOKEN_MANAGER_CONFIG,
       expirationRefreshRatio: 0.8 // Refresh token after 80% of its lifetime
     }
   });
@@ -145,7 +146,7 @@ refresh token.
 
 ```typescript
 import { createClient } from '@redis/client';
-import { OktaCredentialsProviderFactory } from '@redis/okta';
+import { OktaCredentialsProviderFactory, DEFAULT_TOKEN_MANAGER_CONFIG } from '@redis/okta';
 
 const provider = OktaCredentialsProviderFactory.createForRefreshToken({
   issuer: 'https://example.okta.com/oauth2/default',
@@ -155,6 +156,7 @@ const provider = OktaCredentialsProviderFactory.createForRefreshToken({
     // store the new refresh token
   },
   tokenManagerConfig: {
+    ...DEFAULT_TOKEN_MANAGER_CONFIG,
     expirationRefreshRatio: 0.8
   }
 });
@@ -187,7 +189,6 @@ the token without a username:
 const provider = OktaCredentialsProviderFactory.createForRefreshToken({
   // ... other config ...
   credentialsMapper: token => ({
-    username: '',
     password: token.accessToken
   })
 });
@@ -233,7 +234,8 @@ await client.sendCommand(['EXEC']); // Risk of AUTH command being injected befor
 ## Error Handling
 
 The provider includes built-in retry mechanisms for transient errors. Which errors are retried is
-decided by `isRetryable`; the exported `DEFAULT_RETRY_POLICY` retries network failures:
+decided by `isRetryable`; the exported `DEFAULT_RETRY_POLICY` retries requests that could not be
+sent, and requests that Okta answered with HTTP 429 (rate limit) or 5xx:
 
 ```typescript
 import { OktaCredentialsProviderFactory, DEFAULT_RETRY_POLICY } from '@redis/okta';
