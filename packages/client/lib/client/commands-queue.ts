@@ -204,6 +204,7 @@ export default class RedisCommandsQueue {
     new EmptyAwareSinglyLinkedList<CommandWaitingForReply>();
   readonly #onShardedChannelMoved;
   #chainInExecution: symbol | undefined;
+  #lastWrittenBatchChain: symbol | undefined;
   readonly decoder;
   readonly #pubSub;
   readonly #clientId: string;
@@ -976,6 +977,7 @@ export default class RedisCommandsQueue {
       toSend.written = true;
       toSend.onCancel = undefined;
       this.#chainInExecution = toSend.chainId;
+      if (toSend.batch) this.#lastWrittenBatchChain = toSend.chainId;
       toSend.chainId = undefined;
       if (toSend.prelude) {
         // The prelude's reply arrives first; it is reported, never propagated.
@@ -1097,7 +1099,9 @@ export default class RedisCommandsQueue {
   }
 
   #isTailOfChainInExecution(command: CommandToWrite) {
-    return command.chainId !== undefined && command.chainId === this.#chainInExecution;
+    return command.chainId !== undefined &&
+      command.chainId === this.#chainInExecution &&
+      command.chainId === this.#lastWrittenBatchChain;
   }
 
   flushAll(err: QueueRejection): void {

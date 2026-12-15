@@ -634,9 +634,11 @@ describe('RedisCommandsQueue', () => {
       return err.sent;
     }
 
-    function addMulti(queue: RedisCommandsQueue) {
-      const chainId = Symbol('MULTI Chain');
-      return [['MULTI'], ['SET', 'k', 'v'], ['EXEC']].map(args => queue.addCommand(args, { chainId }));
+    function addMulti(queue: RedisCommandsQueue, chainId = Symbol('MULTI Chain')) {
+      return queue.addBatch(
+        [{ args: ['MULTI'] }, { args: ['SET', 'k', 'v'] }, { args: ['EXEC'] }],
+        { chainId }
+      );
     }
 
     it('flushAll marks written commands as sent and queued commands as not sent', async () => {
@@ -663,14 +665,35 @@ describe('RedisCommandsQueue', () => {
 
     it('flushAll marks a batch as not sent when none of it was written', async () => {
       const queue = createQueue();
-      const batch = queue.addBatch(
-        [{ args: ['MULTI'] }, { args: ['SET', 'k', 'v'] }, { args: ['EXEC'] }],
-        { chainId: Symbol('MULTI Chain') }
-      );
+      const batch = addMulti(queue);
 
       queue.flushAll(disconnects);
 
       assert.deepStrictEqual(await Promise.all(batch.map(sentOf)), [false, false, false]);
+    });
+
+    it('flushAll marks a command as not sent when only the ASKING ahead of it was written', async () => {
+      const queue = createQueue();
+      const chainId = Symbol('asking chain');
+      const asking = queue.addCommand(['ASKING'], { chainId });
+      const command = queue.addCommand(['SET', 'k', 'v'], { chainId });
+      queue.commandsToWrite().next();
+
+      queue.flushAll(disconnects);
+
+      assert.deepStrictEqual(await Promise.all([sentOf(asking), sentOf(command)]), [true, false]);
+    });
+
+    it('flushAll marks a MULTI as not sent when only the ASKING ahead of it was written', async () => {
+      const queue = createQueue();
+      const chainId = Symbol('asking chain');
+      const asking = queue.addCommand(['ASKING'], { chainId });
+      const batch = addMulti(queue, chainId);
+      queue.commandsToWrite().next();
+
+      queue.flushAll(disconnects);
+
+      assert.deepStrictEqual(await Promise.all([asking, ...batch].map(sentOf)), [true, false, false, false]);
     });
 
     it('rejectCommands marks the extracted tail of a partly written chain as sent', async () => {
