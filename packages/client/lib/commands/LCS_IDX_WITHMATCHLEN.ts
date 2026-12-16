@@ -1,5 +1,6 @@
-import { TuplesToMapReply, BlobStringReply, ArrayReply, TuplesReply, NumberReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { TuplesToMapReply, BlobStringReply, ArrayReply, TuplesReply, NumberReply, UnwrapReply, Resp2Reply, Command, TypeMapping } from '../RESP/types';
 import LCS_IDX, { LcsIdxRange } from './LCS_IDX';
+import { transformTuplesReply } from './generic-transformers';
 
 export type LcsIdxWithMatchLenMatches = ArrayReply<
   TuplesReply<[
@@ -21,10 +22,16 @@ export default {
     parser.push('WITHMATCHLEN');
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<LcsIdxWithMatchLenReply>>) => ({
-      matches: reply[1],
-      len: reply[3]
-    }),
+    2: (
+      reply: UnwrapReply<Resp2Reply<LcsIdxWithMatchLenReply>>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ) => transformTuplesReply(
+      reply as unknown as ArrayReply<BlobStringReply>,
+      preserve,
+      typeMapping
+    ) as unknown as LcsIdxWithMatchLenReply,
     3: undefined as unknown as () => LcsIdxWithMatchLenReply
   }
 } as const satisfies Command;
