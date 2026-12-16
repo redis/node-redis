@@ -1,0 +1,8 @@
+{
+  "reporterEnabled": "spec, mocha-junit-reporter",
+  "mochaJunitReporterReporterOptions": {
+    "mochaFile": "../../junit-results/oauth.xml",
+    "toConsole": false,
+    "testsuitesTitle": "@redis/oauth"
+  }
+}

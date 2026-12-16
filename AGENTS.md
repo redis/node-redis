@@ -19,6 +19,7 @@ publishable packages. Requires Node `>= 20`. TypeScript throughout.
 | `time-series` (`@redis/time-series`) | Time-series commands |
 | `entraid` (`@redis/entraid`) | Microsoft Entra ID token auth |
 | `okta` (`@redis/okta`) | Okta token auth |
+| `oauth` (`@redis/oauth`) | Generic OAuth 2.0 token auth (client credentials) |
 | `test-utils` (`@redis/test-utils`) | Shared test harness; spins up Redis via docker |
 
 Module packages depend on `@redis/client` and follow the same command structure.
