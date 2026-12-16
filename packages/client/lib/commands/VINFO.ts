@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { RedisArgument, Command, UnwrapReply, Resp2Reply, TuplesToMapReply, SimpleStringReply, NumberReply, NullReply } from '../RESP/types';
+import { RedisArgument, Command, UnwrapReply, Resp2Reply, TuplesToMapReply, SimpleStringReply, NumberReply, NullReply, ArrayReply, TypeMapping } from '../RESP/types';
+import { transformTuplesReply } from './generic-transformers';
 
 export type VInfoReplyMap = TuplesToMapReply<[
   [SimpleStringReply<'quant-type'>, SimpleStringReply],
@@ -23,16 +24,28 @@ export default {
     parser.pushKey(key);
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<VInfoReplyMap> | NullReply>): VInfoReplyMap | null => {
+    /**
+     * Transforms the flat RESP2 reply, honoring the MAP type mapping.
+     *
+     * The reply is a flat [field, value, ...] array in RESP2, so it is
+     * transformed with the shared `transformTuplesReply` helper, like other
+     * flat-array map replies (HGETALL, CONFIG GET, ...). On RESP3 the server
+     * sends a proper map reply, which the decoder already transforms according
+     * to the type mapping.
+     */
+    2: (
+      reply: UnwrapReply<Resp2Reply<VInfoReplyMap> | NullReply>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ): VInfoReplyMap | null => {
       if (reply === null) return null;
 
-      const ret: Record<string, unknown> = {};
-
-      for (let i = 0; i < reply.length; i += 2) {
-        ret[reply[i].toString()] = reply[i + 1];
-      }
-
-      return ret as unknown as VInfoReplyMap;
+      return transformTuplesReply<SimpleStringReply>(
+        reply as unknown as ArrayReply<SimpleStringReply>,
+        preserve,
+        typeMapping
+      ) as unknown as VInfoReplyMap;
     },
     3: undefined as unknown as () => VInfoReplyMap | NullReply
   }
