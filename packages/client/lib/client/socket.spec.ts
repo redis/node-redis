@@ -761,7 +761,7 @@ describe('Socket', () => {
           const [err] = await firstError;
           assert.equal(
             err.message,
-            `Socket timeout timeout. Expecting data, but didn't receive any in ${timeout}ms.`
+            `Socket timeout. Expecting data, but didn't receive any in ${timeout}ms.`
           );
           assert.equal(client.isReady, false, 'client.isReady');
           // `reconnectStrategy: false` closes the client synchronously after
