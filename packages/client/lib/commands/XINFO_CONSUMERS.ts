@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { RedisArgument, ArrayReply, TuplesToMapReply, BlobStringReply, NumberReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { RedisArgument, ArrayReply, TuplesToMapReply, BlobStringReply, NumberReply, UnwrapReply, Resp2Reply, Command, TypeMapping } from '../RESP/types';
+import { transformTuplesReply } from './generic-transformers';
 
 /**
  * Reply structure for XINFO CONSUMERS command
@@ -30,16 +31,17 @@ export default {
      * @param reply - Raw RESP2 reply from Redis
      * @returns Array of consumer information objects
      */
-    2: (reply: UnwrapReply<Resp2Reply<XInfoConsumersReply>>) => {
-      return reply.map(consumer => {
-        const unwrapped = consumer as unknown as UnwrapReply<typeof consumer>;
-        return {
-          name: unwrapped[1],
-          pending: unwrapped[3],
-          idle: unwrapped[5],
-          inactive: unwrapped[7]
-        };
-      });
+    2: (
+      reply: UnwrapReply<Resp2Reply<XInfoConsumersReply>>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ) => {
+      return reply.map(consumer => transformTuplesReply(
+        consumer as unknown as ArrayReply<BlobStringReply>,
+        preserve,
+        typeMapping
+      )) as unknown as XInfoConsumersReply;
     },
     3: undefined as unknown as () => XInfoConsumersReply
   }
