@@ -12,4 +12,5 @@ export {
 export { Token } from './token';
 export { IdentityProvider, TokenResponse } from './identity-provider';
 
-export { Disposable } from './disposable'
+export { Disposable } from './disposable';
+export { TokenCredentialsProvider, TokenCredentialsProviderOptions } from './token-credentials-provider';
