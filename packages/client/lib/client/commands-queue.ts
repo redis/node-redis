@@ -178,6 +178,8 @@ interface CommandWaitingForReply {
 
 export type OnShardedChannelMoved = (channel: string, listeners: ChannelListeners) => void;
 
+export type QueueRejection = Error | ((sent: boolean) => Error);
+
 const PONG = Buffer.from('pong'),
   RESET = Buffer.from('RESET');
 
@@ -202,6 +204,7 @@ export default class RedisCommandsQueue {
     new EmptyAwareSinglyLinkedList<CommandWaitingForReply>();
   readonly #onShardedChannelMoved;
   #chainInExecution: symbol | undefined;
+  #lastWrittenBatchChain: symbol | undefined;
   readonly decoder;
   readonly #pubSub;
   readonly #clientId: string;
@@ -974,6 +977,7 @@ export default class RedisCommandsQueue {
       toSend.written = true;
       toSend.onCancel = undefined;
       this.#chainInExecution = toSend.chainId;
+      if (toSend.batch) this.#lastWrittenBatchChain = toSend.chainId;
       toSend.chainId = undefined;
       if (toSend.prelude) {
         // The prelude's reply arrives first; it is reported, never propagated.
@@ -1090,11 +1094,24 @@ export default class RedisCommandsQueue {
     this.#chainInExecution = undefined;
   }
 
-  flushAll(err: Error): void {
+  static #rejection(err: QueueRejection, sent: boolean) {
+    return typeof err === 'function' ? err(sent) : err;
+  }
+
+  #isTailOfChainInExecution(command: CommandToWrite) {
+    return command.chainId !== undefined &&
+      command.chainId === this.#chainInExecution &&
+      command.chainId === this.#lastWrittenBatchChain;
+  }
+
+  flushAll(err: QueueRejection): void {
     this.resetDecoder();
-    this.#flushWaitingForReply(err);
+    this.#flushWaitingForReply(RedisCommandsQueue.#rejection(err, true));
     for (const node of this.#toWrite) {
-      RedisCommandsQueue.#flushToWrite(node, err);
+      RedisCommandsQueue.#flushToWrite(
+        node,
+        RedisCommandsQueue.#rejection(err, this.#isTailOfChainInExecution(node))
+      );
     }
     this.#toWrite.reset();
     this.#pubSub.reset();
@@ -1181,13 +1198,13 @@ export default class RedisCommandsQueue {
   /**
    * Rejects commands that were extracted but could not be moved to another queue.
    */
-  rejectCommands(commands: CommandToWrite[], err: Error) {
+  rejectCommands(commands: CommandToWrite[], err: QueueRejection) {
     for (const command of commands) {
       if (command.rejected) continue;
 
       command.rejected = true;
       RedisCommandsQueue.#removeCommandListeners(command);
-      command.reject(err);
+      command.reject(RedisCommandsQueue.#rejection(err, this.#isTailOfChainInExecution(command)));
     }
   }
 

@@ -35,8 +35,16 @@ export class ClientOfflineError extends Error {
 }
 
 export class DisconnectsClientError extends Error {
-  constructor() {
+  /**
+   * Whether the command was written to the socket, so the server may have run it. A
+   * command that was not sent is safe to retry. A MULTI or pipeline that was partly
+   * written counts as sent.
+   */
+  readonly sent: boolean;
+
+  constructor(sent: boolean) {
     super('Disconnects client');
+    this.sent = sent;
   }
 }
 

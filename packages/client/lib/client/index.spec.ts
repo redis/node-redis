@@ -2057,6 +2057,19 @@ describe('Client', () => {
     ]);
   }, GLOBAL.SERVERS.OPEN);
 
+  testUtils.testWithClient('client.destroy tells whether each rejected command was sent', async client => {
+    const sent = client.blPop('key', 0);
+    await new Promise(resolve => setImmediate(resolve));
+    const unsent = client.ping();
+
+    client.destroy();
+
+    await Promise.all([
+      assert.rejects(sent, (err: unknown) => err instanceof DisconnectsClientError && err.sent),
+      assert.rejects(unsent, (err: unknown) => err instanceof DisconnectsClientError && !err.sent)
+    ]);
+  }, GLOBAL.SERVERS.OPEN);
+
   testUtils.testWithClient('should be able to connect after disconnect (see #1801)', async client => {
     await client.disconnect();
     await client.connect();

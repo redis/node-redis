@@ -2500,7 +2500,7 @@ export default class RedisClient<
    */
   destroy() {
     clearTimeout(this._self.#pingTimer);
-    this._self.#queue.flushAll(new DisconnectsClientError());
+    this._self.#queue.flushAll(sent => new DisconnectsClientError(sent));
     this._self.#socket.destroy();
     // Only flush the client-side cache if this client ever connected. A client
     // that never became ready (e.g. a cluster node whose connect failed

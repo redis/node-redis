@@ -665,7 +665,7 @@ export default class RedisClusterSlots<
               destMasterNode.client._getQueue().prependCommandsToWrite(commandsForDestination);
               dbgMaintenance(`[CSlots]: Extracted ${commandsForDestination.length} commands for ${destinationSlots.size} slots, prepended to ${destMasterNode.address}`);
             } else {
-              sourceClient._getQueue().rejectCommands(commandsForDestination, new DisconnectsClientError());
+              sourceClient._getQueue().rejectCommands(commandsForDestination, sent => new DisconnectsClientError(sent));
               dbgMaintenance(`[CSlots]: Rejected ${commandsForDestination.length} commands for ${destinationSlots.size} slots because ${destMasterNode.address} has no client`);
             }
           }
@@ -735,7 +735,7 @@ export default class RedisClusterSlots<
             const { inFlightChainTail, relocatable } = splitInFlightChainTail(remainingCommands, chainInExecution);
 
             if (inFlightChainTail.length > 0) {
-              sourceClient._getQueue().rejectCommands(inFlightChainTail, new DisconnectsClientError());
+              sourceClient._getQueue().rejectCommands(inFlightChainTail, sent => new DisconnectsClientError(sent));
               dbgMaintenance(`[CSlots]: Rejected ${inFlightChainTail.length} commands from a chain already partially sent to the server, can't be safely relocated`);
             }
 
@@ -743,7 +743,7 @@ export default class RedisClusterSlots<
               const { byDestination: commandsByDestination, unrouted } = groupCommandsByDestination(relocatable, this.slots, lastDestNode);
 
               if (unrouted.length > 0) {
-                sourceClient._getQueue().rejectCommands(unrouted, new DisconnectsClientError());
+                sourceClient._getQueue().rejectCommands(unrouted, sent => new DisconnectsClientError(sent));
                 dbgMaintenance(`[CSlots]: Rejected ${unrouted.length} commands with no resolvable slot owner and no fallback destination`);
               }
 
@@ -754,7 +754,7 @@ export default class RedisClusterSlots<
                   destNode.client._unpause();
                   dbgMaintenance(`[CSlots]: Moved ${commands.length} remaining commands to ${destNode.address}`);
                 } else {
-                  sourceClient._getQueue().rejectCommands(commands, new DisconnectsClientError());
+                  sourceClient._getQueue().rejectCommands(commands, sent => new DisconnectsClientError(sent));
                   dbgMaintenance(`[CSlots]: Rejected ${commands.length} remaining commands because ${destNode.address} has no client`);
                 }
               }
