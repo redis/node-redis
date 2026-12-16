@@ -75,11 +75,12 @@ describe('XADD', () => {
         }, {
           TRIM: {
             strategy: 'MAXLEN',
+            strategyModifier: '~',
             threshold: 1000,
             limit: 1
           }
         }),
-        ['XADD', 'key', 'MAXLEN', '1000', 'LIMIT', '1', '*', 'field', 'value']
+        ['XADD', 'key', 'MAXLEN', '~', '1000', 'LIMIT', '1', '*', 'field', 'value']
       );
     });
 
@@ -90,11 +91,12 @@ describe('XADD', () => {
         }, {
           TRIM: {
             strategy: 'MAXLEN',
+            strategyModifier: '~',
             threshold: 1000,
             limit: 0
           }
         }),
-        ['XADD', 'key', 'MAXLEN', '1000', 'LIMIT', '0', '*', 'field', 'value']
+        ['XADD', 'key', 'MAXLEN', '~', '1000', 'LIMIT', '0', '*', 'field', 'value']
       );
     });
 
