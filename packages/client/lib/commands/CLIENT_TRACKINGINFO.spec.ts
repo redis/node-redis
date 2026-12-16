@@ -49,6 +49,14 @@ describe('CLIENT TRACKINGINFO', () => {
       assert.equal(info.get('redirect'), -1);
     });
 
+    it('keeps the flags an array with a SET typeMapping', () => {
+      const info = CLIENT_TRACKINGINFO.transformReply[2](rawReply, undefined, {
+        [RESP_TYPES.SET]: Set
+      });
+
+      assert.deepEqual(info.flags, ['off']);
+    });
+
     it('honors the MAP typeMapping (Array)', () => {
       assert.deepEqual(
         CLIENT_TRACKINGINFO.transformReply[2](rawReply, undefined, {

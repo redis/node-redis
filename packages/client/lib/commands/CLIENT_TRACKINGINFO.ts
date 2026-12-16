@@ -8,6 +8,13 @@ type TrackingInfo = TuplesToMapReply<[
   [BlobStringReply<'prefixes'>, ArrayReply<BlobStringReply>]
 ]>;
 
+// On RESP2 the flags arrive as an array, which the SET type mapping does not convert
+type TrackingInfoResp2 = TuplesToMapReply<[
+  [BlobStringReply<'flags'>, ArrayReply<BlobStringReply>],
+  [BlobStringReply<'redirect'>, NumberReply],
+  [BlobStringReply<'prefixes'>, ArrayReply<BlobStringReply>]
+]>;
+
 export default {
   IS_READ_ONLY: true,
   parseCommand(parser: CommandParser) {
@@ -23,7 +30,7 @@ export default {
       reply as unknown as ArrayReply<BlobStringReply>,
       preserve,
       typeMapping
-    ) as unknown as TrackingInfo,
+    ) as unknown as TrackingInfoResp2,
     3: undefined as unknown as () => TrackingInfo
   }
 } as const satisfies Command;
