@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { TuplesToMapReply, BlobStringReply, SetReply, NumberReply, ArrayReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { TuplesToMapReply, BlobStringReply, SetReply, NumberReply, ArrayReply, UnwrapReply, Resp2Reply, Command, TypeMapping } from '../RESP/types';
+import { transformTuplesReply } from './generic-transformers';
 
 type TrackingInfo = TuplesToMapReply<[
   [BlobStringReply<'flags'>, SetReply<BlobStringReply>],
@@ -13,11 +14,16 @@ export default {
     parser.push('CLIENT', 'TRACKINGINFO');
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<TrackingInfo>>) => ({
-      flags: reply[1],
-      redirect: reply[3],
-      prefixes: reply[5]
-    }),
+    2: (
+      reply: UnwrapReply<Resp2Reply<TrackingInfo>>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ) => transformTuplesReply(
+      reply as unknown as ArrayReply<BlobStringReply>,
+      preserve,
+      typeMapping
+    ) as unknown as TrackingInfo,
     3: undefined as unknown as () => TrackingInfo
   }
 } as const satisfies Command;
