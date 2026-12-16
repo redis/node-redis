@@ -21,6 +21,13 @@ describe('SORT', () => {
       );
     });
 
+    it('preserves empty BY and GET patterns', () => {
+      assert.deepEqual(
+        parseArgs(SORT, 'key', { BY: '', GET: '' }),
+        ['SORT', 'key', 'BY', '', 'GET', '']
+      );
+    });
+
     it('with LIMIT', () => {
       assert.deepEqual(
         parseArgs(SORT, 'key', {
