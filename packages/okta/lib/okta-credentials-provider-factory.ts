@@ -260,6 +260,8 @@ function isRetryable(error: unknown): boolean {
 const fetchFromOkta: typeof fetch = async (input, init) => {
   const response = await fetch(input, init);
   if (response.status === 429 || response.status >= 500) {
+    // The body is not read, so release the connection now and not when it is garbage collected
+    await response.body?.cancel();
     throw new OktaUnavailableError(response.status);
   }
   return response;
