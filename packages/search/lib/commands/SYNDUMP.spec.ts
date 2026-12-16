@@ -3,6 +3,7 @@ import testUtils, { GLOBAL } from '../test-utils';
 import SYNDUMP from './SYNDUMP';
 import { SCHEMA_FIELD_TYPE } from './CREATE';
 import { parseArgs } from '@redis/client/lib/commands/generic-transformers';
+import { RESP_TYPES } from '@redis/client';
 
 describe('FT.SYNDUMP', () => {
   it('transformArguments', () => {
@@ -10,6 +11,44 @@ describe('FT.SYNDUMP', () => {
       parseArgs(SYNDUMP, 'index'),
       ['FT.SYNDUMP', 'index']
     );
+  });
+
+  describe('transformReply', () => {
+    const rawReply = [
+      Buffer.from('hello'), [Buffer.from('group1')],
+      Buffer.from('hi'), [Buffer.from('group1')]
+    ] as unknown as Parameters<typeof SYNDUMP.transformReply[2]>[0];
+
+    it('returns a plain object by default', () => {
+      assert.deepEqual(
+        SYNDUMP.transformReply[2](rawReply),
+        {
+          hello: [Buffer.from('group1')],
+          hi: [Buffer.from('group1')]
+        }
+      );
+    });
+
+    it('honors the MAP typeMapping (Map)', () => {
+      const reply = SYNDUMP.transformReply[2](rawReply, undefined, {
+        [RESP_TYPES.MAP]: Map
+      });
+
+      assert.ok(reply instanceof Map);
+      assert.deepEqual(
+        [...(reply as unknown as Map<string, unknown>).entries()],
+        [['hello', [Buffer.from('group1')]], ['hi', [Buffer.from('group1')]]]
+      );
+    });
+
+    it('honors the MAP typeMapping (Array)', () => {
+      assert.deepEqual(
+        SYNDUMP.transformReply[2](rawReply, undefined, {
+          [RESP_TYPES.MAP]: Array
+        }),
+        rawReply
+      );
+    });
   });
 
   testUtils.testWithClient('client.ft.synDump', async client => {
@@ -43,4 +82,27 @@ describe('FT.SYNDUMP', () => {
     assert.ok(reply.hi.length > 0);
   }, GLOBAL.SERVERS.OPEN);
 
+  for (const RESP of [2, 3] as const) {
+    testUtils.testWithClient(`client.ft.synDump with Map typeMapping (RESP${RESP})`, async client => {
+      await client.ft.create('index', {
+        field: SCHEMA_FIELD_TYPE.TEXT
+      });
+
+      await client.ft.synUpdate('index', 'group1', ['hello', 'hi']);
+
+      const reply = await client
+        .withTypeMapping({ [RESP_TYPES.MAP]: Map })
+        .ft.synDump('index');
+
+      assert.ok(reply instanceof Map);
+      assert.ok(reply.has('hello'));
+      assert.ok(reply.has('hi'));
+    }, {
+      ...GLOBAL.SERVERS.OPEN,
+      clientOptions: {
+        ...GLOBAL.SERVERS.OPEN.clientOptions,
+        RESP
+      }
+    });
+  }
 });
