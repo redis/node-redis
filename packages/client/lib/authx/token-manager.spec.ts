@@ -637,5 +637,108 @@ describe('TokenManager', () => {
       });
     });
   });
+
+  describe('disposal during in-flight refresh', () => {
+    it('should not cause unhandled rejection when disposed while requestToken resolves', async () => {
+      let resolveToken!: (value: TokenResponse<string>) => void;
+      const provider: IdentityProvider<string> = {
+        requestToken: () => new Promise<TokenResponse<string>>((resolve) => {
+          resolveToken = resolve;
+        })
+      };
+
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandledRejection);
+
+      try {
+        const manager = new TokenManager(provider, { expirationRefreshRatio: 0.8 });
+        const listener = new TestListener();
+        const disposable = manager.start(listener);
+
+        disposable.dispose();
+        resolveToken({ token: 'late-token', ttlMs: 1000 });
+        await delay(10);
+
+        assert.equal(unhandledRejections.length, 0, `Unexpected unhandled rejections: ${unhandledRejections}`);
+        assert.equal(listener.receivedTokens.length, 0);
+        assert.equal(listener.errors.length, 0);
+        assert.equal(manager.isRunning(), false);
+        assert.equal(manager.getCurrentToken(), null);
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection);
+      }
+    });
+
+    it('should not cause unhandled rejection when disposed while requestToken rejects', async () => {
+      let rejectToken!: (reason?: unknown) => void;
+      const provider: IdentityProvider<string> = {
+        requestToken: () => new Promise<TokenResponse<string>>((_, reject) => {
+          rejectToken = reject;
+        })
+      };
+
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandledRejection);
+
+      try {
+        const manager = new TokenManager(provider, {
+          expirationRefreshRatio: 0.8,
+          retry: {
+            maxAttempts: 3,
+            initialDelayMs: 10,
+            maxDelayMs: 100,
+            backoffMultiplier: 2
+          }
+        });
+        const listener = new TestListener();
+        const disposable = manager.start(listener);
+
+        disposable.dispose();
+        rejectToken(new Error('network error'));
+        await delay(10);
+
+        assert.equal(unhandledRejections.length, 0, `Unexpected unhandled rejections: ${unhandledRejections}`);
+        assert.equal(listener.errors.length, 0);
+        assert.equal(manager.isRunning(), false);
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection);
+      }
+    });
+
+    it('should ignore stale in-flight refresh after restart', async () => {
+      const resolvers: Array<(value: TokenResponse<string>) => void> = [];
+      const provider: IdentityProvider<string> = {
+        requestToken: () => new Promise<TokenResponse<string>>((resolve) => {
+          resolvers.push(resolve);
+        })
+      };
+
+      const manager = new TokenManager(provider, { expirationRefreshRatio: 0.8 });
+      const listener1 = new TestListener();
+      const listener2 = new TestListener();
+
+      manager.start(listener1);
+      const disposable2 = manager.start(listener2);
+
+      try {
+        assert.equal(resolvers.length, 2);
+        resolvers[0]({ token: 'stale-token', ttlMs: 1000 });
+        resolvers[1]({ token: 'fresh-token', ttlMs: 1000 });
+        await delay(10);
+
+        assert.equal(listener1.receivedTokens.length, 0);
+        assert.equal(listener2.receivedTokens.length, 1);
+        assert.equal(listener2.receivedTokens[0].value, 'fresh-token');
+      } finally {
+        disposable2.dispose();
+      }
+    });
+  });
 });
 
