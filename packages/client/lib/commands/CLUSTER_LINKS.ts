@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { ArrayReply, TuplesToMapReply, BlobStringReply, NumberReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { ArrayReply, TuplesToMapReply, BlobStringReply, NumberReply, UnwrapReply, Resp2Reply, Command, TypeMapping } from '../RESP/types';
+import { transformTuplesReply } from './generic-transformers';
 
 type ClusterLinksReply = ArrayReply<TuplesToMapReply<[
   [BlobStringReply<'direction'>, BlobStringReply],
@@ -16,17 +17,16 @@ export default {
     parser.push('CLUSTER', 'LINKS');
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<ClusterLinksReply>>) => reply.map(link => {
-      const unwrapped = link as unknown as UnwrapReply<typeof link>;
-      return {
-        direction: unwrapped[1],
-        node: unwrapped[3],
-        'create-time': unwrapped[5],
-        events: unwrapped[7],
-        'send-buffer-allocated': unwrapped[9],
-        'send-buffer-used': unwrapped[11]
-      };
-    }),
+    2: (
+      reply: UnwrapReply<Resp2Reply<ClusterLinksReply>>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ) => reply.map(link => transformTuplesReply(
+      link as unknown as ArrayReply<BlobStringReply>,
+      preserve,
+      typeMapping
+    )) as unknown as ClusterLinksReply,
     3: undefined as unknown as () => ClusterLinksReply
   }
 } as const satisfies Command;
