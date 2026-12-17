@@ -11,6 +11,10 @@ import {
   MultiDbFailoverTrigger,
   MultiDbSetup,
   MultiDbTopology,
+  FailureActionOptions,
+  StandaloneEffect,
+  StandaloneSetup,
+  StandaloneTrigger,
   TriggerActionOptions,
 } from "./types";
 
@@ -118,7 +122,7 @@ export class FaultInjectorClient implements IFaultInjectorClient {
       const action = await this.getActionStatus<ActionStatus>(actionId);
 
       if (action.status === "failed") {
-        throw new Error(
+        throw new ActionFailedError(
           `Action id: ${actionId} failed! Error: ${action.error}`
         );
       }
@@ -224,7 +228,10 @@ export class FaultInjectorClient implements IFaultInjectorClient {
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
-        throw new Error(text ? `HTTP ${response.status} - ${text}` : `HTTP ${response.status}`);
+        throw new HttpStatusError(
+          response.status,
+          text ? `HTTP ${response.status} - ${text}` : `HTTP ${response.status}`
+        );
       }
 
       try {
@@ -281,11 +288,13 @@ export class FaultInjectorClient implements IFaultInjectorClient {
    * Creates a new database.
    * @param clusterIndex The index of the cluster
    * @param databaseConfig The database configuration
+   * @param options Poll interval and max wait time
    * @throws {Error} When the HTTP request fails or response cannot be parsed as JSON
    */
   public async createAndSelectDatabase(
     databaseConfig: CreateDatabaseConfig,
-    clusterIndex: number = 0
+    clusterIndex: number = 0,
+    options?: TriggerActionOptions
   ) {
     dbg('createDatabase: cluster', clusterIndex);
     const action = await this.triggerAction({
@@ -294,7 +303,7 @@ export class FaultInjectorClient implements IFaultInjectorClient {
         cluster_index: clusterIndex,
         database_config: databaseConfig,
       },
-    });
+    }, options);
 
     const dbConfig =
       typeof action.output === "object"
@@ -437,7 +446,186 @@ export class FaultInjectorClient implements IFaultInjectorClient {
     return res;
   }
 
+  /**
+   * Lists the triggers that cause a standalone topology-change effect.
+   * @param effect The effect to cause
+   * @param clusterIndex The index of the cluster
+   * @returns The triggers; an empty list means the cluster cannot run the effect
+   * @throws {Error} When the HTTP request fails or response cannot be parsed as JSON
+   */
+  public async listStandaloneTriggers(
+    effect: StandaloneEffect,
+    clusterIndex = 0
+  ): Promise<StandaloneTrigger[]> {
+    const res = await this.#request<{ triggers: StandaloneTrigger[] }>(
+      "GET",
+      `/topology-change-standalone?${new URLSearchParams({
+        effect,
+        cluster_index: String(clusterIndex)
+      })}`
+    );
+    return res.triggers;
+  }
+
+  /**
+   * Creates a database shaped for a standalone effect and trigger. Blocks until
+   * the database is ready.
+   * @param effect The effect the database is for
+   * @param trigger The name of a trigger from {@link listStandaloneTriggers}
+   * @param variantIndex Which requirement of the trigger to use
+   * @param clusterIndex The index of the cluster
+   * @throws {Error} When the HTTP request fails or response cannot be parsed as JSON
+   */
+  public async standaloneSetup(
+    effect: StandaloneEffect,
+    trigger: string,
+    variantIndex = 0,
+    clusterIndex = 0
+  ): Promise<StandaloneSetup> {
+    dbg('standaloneSetup:', effect, trigger, 'variant', variantIndex);
+    const setup = await this.#request<StandaloneSetup>(
+      "POST",
+      `/topology-change-standalone/setup?${new URLSearchParams({
+        effect,
+        trigger,
+        cluster_index: String(clusterIndex),
+        variant_index: String(variantIndex)
+      })}`,
+      undefined,
+      STANDALONE_BLOCKING_TIMEOUT_MS
+    );
+    dbg('standaloneSetup done:', setup.setup_id, 'bdb', setup.bdb_id, setup.endpoints);
+    return { ...setup, bdb_id: String(setup.bdb_id) };
+  }
+
+  /**
+   * Starts the topology change of a standalone setup and waits for it to finish.
+   * @param setup The setup from {@link standaloneSetup}
+   * @param options Poll interval and max wait time
+   * @throws {Error} When the HTTP request fails, or the action fails or does not
+   * finish within the max wait time
+   */
+  public async standaloneTrigger(
+    setup: StandaloneSetup,
+    options?: TriggerActionOptions
+  ): Promise<ActionStatus> {
+    dbg('standaloneTrigger:', setup.effect, setup.trigger, setup.setup_id);
+    const { action_id } = await this.#request<{ action_id: string }>(
+      "POST",
+      `/topology-change-standalone?${new URLSearchParams({
+        effect: setup.effect,
+        trigger: setup.trigger,
+        setup_id: setup.setup_id,
+        bdb_id: setup.bdb_id,
+        cluster_index: String(setup.cluster_index)
+      })}`
+    );
+    dbg('action_id:', action_id);
+    return this.waitForAction(action_id, options);
+  }
+
+  /**
+   * Deletes the database of a standalone setup and restores the node state.
+   * Blocks until done.
+   * @param setup The setup from {@link standaloneSetup}
+   * @throws {Error} When the HTTP request fails or response cannot be parsed as JSON
+   */
+  public async standaloneTeardown(setup: StandaloneSetup): Promise<void> {
+    dbg('standaloneTeardown:', setup.setup_id, 'bdb', setup.bdb_id);
+    await this.#request(
+      "POST",
+      // Both ids: the fault injector loses setup_id when it restarts.
+      `/topology-change-standalone/teardown?${new URLSearchParams({
+        setup_id: setup.setup_id,
+        bdb_id: setup.bdb_id,
+        cluster_index: String(setup.cluster_index),
+        restore_nodes: "true"
+      })}`,
+      undefined,
+      STANDALONE_BLOCKING_TIMEOUT_MS
+    );
+  }
+
+  /**
+   * Stops, starts or restarts the proxy of a database, and waits for the action
+   * to finish. A `stop` is not undone: the proxy refuses connections until the
+   * caller sends `start`.
+   * @param op What to do with the proxy
+   * @param options Target database, poll interval and max wait time.
+   * `waitForActive` makes a `start` or `restart` wait until the database is
+   * active again; a `stop` ignores it.
+   * @throws {Error} When the HTTP request fails, or the action fails or does not
+   * finish within the max wait time
+   */
+  public proxyFailure(
+    op: "stop" | "start" | "restart",
+    { waitForActive, ...options }: FailureActionOptions & { waitForActive?: boolean } = {}
+  ): Promise<ActionStatus> {
+    return this.#failureAction("proxy_failure", {
+      action: op,
+      ...(op !== "stop" && waitForActive !== undefined && { wait_for_active: waitForActive })
+    }, options);
+  }
+
+  /**
+   * Blocks traffic to each node that hosts a database, then restores it.
+   * Resolves when the block has ended.
+   * @param seconds How long the block lasts
+   * @param options Target database, poll interval and max wait time
+   * @throws {Error} When the HTTP request fails, or the action fails or does not
+   * finish within the max wait time
+   */
+  public networkFailure(
+    seconds: number,
+    options?: FailureActionOptions
+  ): Promise<ActionStatus> {
+    return this.#failureAction("network_failure", { delay: seconds }, options);
+  }
+
+  /**
+   * Waits until a database serves again: the database is active and its
+   * endpoint is available.
+   * @param seconds The longest time to wait
+   * @param options Target database, poll interval and max wait time
+   * @throws {Error} When the HTTP request fails, or the database does not serve
+   * within the time
+   */
+  public waitForDatabaseActive(
+    seconds: number,
+    options?: FailureActionOptions
+  ): Promise<ActionStatus> {
+    return this.#failureAction("wait_for_database_active", { active_timeout: seconds }, options);
+  }
+
+  #failureAction(
+    type: "proxy_failure" | "network_failure" | "wait_for_database_active",
+    parameters: Record<string, unknown>,
+    { bdbId, clusterIndex = 0, ...waitOptions }: FailureActionOptions = {}
+  ): Promise<ActionStatus> {
+    return this.triggerAction({
+      type,
+      parameters: {
+        bdb_id: this.#resolveBdbId(bdbId),
+        cluster_index: clusterIndex,
+        ...parameters
+      }
+    }, waitOptions);
+  }
+
+}
+
+/** The fault injector reported that an action ran and failed. */
+export class ActionFailedError extends Error {}
+
+/** The fault injector answered a request with an HTTP error status. */
+export class HttpStatusError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
 }
 
 // The blocking multi-db routes create or delete databases; a CRDB can take many minutes.
 const MULTI_DB_BLOCKING_TIMEOUT_MS = 20 * 60 * 1000;
+
+// The standalone setup and teardown routes block while a database is created or deleted.
+const STANDALONE_BLOCKING_TIMEOUT_MS = 5 * 60 * 1000;
