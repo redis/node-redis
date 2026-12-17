@@ -35,7 +35,7 @@ export function parseSortArguments(
 ) {
   parser.pushKey(key);
 
-  if (options?.BY) {
+  if (options?.BY !== undefined) {
     parser.push('BY', options.BY);
   }
 
@@ -47,7 +47,7 @@ export function parseSortArguments(
     );
   }
 
-  if (options?.GET) {
+  if (options?.GET !== undefined) {
     if (Array.isArray(options.GET)) {
       for (const pattern of options.GET) {
         parser.push('GET', pattern);
