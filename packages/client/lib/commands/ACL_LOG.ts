@@ -1,6 +1,6 @@
 import { CommandParser } from '../client/parser';
 import { ArrayReply, TuplesToMapReply, BlobStringReply, NumberReply, DoubleReply, UnwrapReply, Resp2Reply, Command, TypeMapping } from '../RESP/types';
-import { transformDoubleReply } from './generic-transformers';
+import { transformDoubleReply, transformTuplesReply } from './generic-transformers';
 
 export type AclLogReply = ArrayReply<TuplesToMapReply<[
   [BlobStringReply<'count'>, NumberReply],
@@ -29,20 +29,15 @@ export default {
   transformReply: {
     2: (reply: UnwrapReply<Resp2Reply<AclLogReply>>, preserve?: unknown, typeMapping?: TypeMapping) => {
       return reply.map(item => {
-        const inferred = item as unknown as UnwrapReply<typeof item>;
-        return {
-          count: inferred[1],
-          reason: inferred[3],
-          context: inferred[5],
-          object: inferred[7],
-          username: inferred[9],
-          'age-seconds': transformDoubleReply[2](inferred[11], preserve, typeMapping),
-          'client-info': inferred[13],
-          'entry-id': inferred[15],
-          'timestamp-created': inferred[17],
-          'timestamp-last-updated': inferred[19]
-        };
-      })
+        const tuples = [...(item as unknown as Array<unknown>)];
+        for (let i = 0; i < tuples.length; i += 2) {
+          if (String(tuples[i]) === 'age-seconds') {
+            tuples[i + 1] = transformDoubleReply[2](tuples[i + 1] as BlobStringReply, preserve, typeMapping);
+          }
+        }
+
+        return transformTuplesReply(tuples as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping);
+      }) as unknown as AclLogReply;
     },
     3: undefined as unknown as () => AclLogReply
   }

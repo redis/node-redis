@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import testUtils, { GLOBAL } from '../test-utils';
 import MEMORY_STATS from './MEMORY_STATS';
 import { parseArgs } from './generic-transformers';
+import { RESP_TYPES } from '../RESP/decoder';
 
 describe('MEMORY STATS', () => {
   it('transformArguments', () => {
@@ -59,6 +60,84 @@ describe('MEMORY STATS', () => {
         'overhead.hashtable.expires': 232
       },
       'dataset.percentage': 12.5
+    });
+  });
+
+  describe('transformReply', () => {
+    const rawReply = [
+      'peak.allocated', 1066416,
+      'total.allocated', 1027064,
+      'db.0', ['overhead.hashtable.main', 72, 'overhead.hashtable.expires', 0],
+      'overhead.total', 968712,
+      'keys.count', 1,
+      'dataset.percentage', '72.0899963378906',
+      'peak.percentage', '96.3099975585938',
+      'allocator-fragmentation.ratio', '1.27',
+      'allocator-rss.ratio', '2.64',
+      'rss-overhead.ratio', '1.1',
+      'fragmentation', '4.34',
+      'fragmentation.bytes', 3363816
+    ] as unknown as Parameters<typeof MEMORY_STATS.transformReply[2]>[0];
+    const transformReply = MEMORY_STATS.transformReply[2];
+
+    it('returns a plain object by default', () => {
+      assert.deepEqual(transformReply(rawReply), {
+        'peak.allocated': 1066416,
+        'total.allocated': 1027064,
+        'db.0': {
+          'overhead.hashtable.main': 72,
+          'overhead.hashtable.expires': 0
+        },
+        'overhead.total': 968712,
+        'keys.count': 1,
+        'dataset.percentage': 72.0899963378906,
+        'peak.percentage': 96.3099975585938,
+        'allocator-fragmentation.ratio': 1.27,
+        'allocator-rss.ratio': 2.64,
+        'rss-overhead.ratio': 1.1,
+        fragmentation: 4.34,
+        'fragmentation.bytes': 3363816
+      });
+    });
+
+    it('keeps the DOUBLE typeMapping', () => {
+      const stats = transformReply(rawReply, undefined, {
+        [RESP_TYPES.DOUBLE]: String
+      }) as unknown as Record<string, unknown>;
+
+      assert.equal(stats['dataset.percentage'], '72.0899963378906');
+      assert.equal(stats.fragmentation, '4.34');
+    });
+
+    it('honors the MAP typeMapping (Map)', () => {
+      const stats = transformReply(rawReply, undefined, {
+        [RESP_TYPES.MAP]: Map
+      }) as unknown as Map<string, unknown>;
+
+      assert.ok(stats instanceof Map);
+      assert.equal(stats.get('keys.count'), 1);
+      assert.equal(stats.get('fragmentation'), 4.34);
+      assert.deepEqual(stats.get('db.0'), new Map([
+        ['overhead.hashtable.main', 72],
+        ['overhead.hashtable.expires', 0]
+      ]));
+    });
+
+    it('honors the MAP typeMapping (Array)', () => {
+      const reply = transformReply(rawReply, undefined, {
+        [RESP_TYPES.MAP]: Array
+      }) as unknown as Array<unknown>;
+
+      assert.deepEqual(reply.slice(0, 12), [
+        'peak.allocated', 1066416,
+        'total.allocated', 1027064,
+        'db.0', ['overhead.hashtable.main', 72, 'overhead.hashtable.expires', 0],
+        'overhead.total', 968712,
+        'keys.count', 1,
+        'dataset.percentage', 72.0899963378906
+      ]);
+      assert.equal(reply.length, rawReply.length);
+      assert.equal(reply[reply.indexOf('fragmentation') + 1], 4.34);
     });
   });
 

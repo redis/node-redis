@@ -49,32 +49,27 @@ export default {
   },
   transformReply: {
     2: (rawReply: UnwrapReply<ArrayReply<BlobStringReply | NumberReply>>, preserve?: unknown, typeMapping?: TypeMapping) => {
-      const reply: Record<string, BlobStringReply | NumberReply | DoubleReply> = {};
-
-      let i = 0;
-      while (i < rawReply.length) {
-        switch(rawReply[i].toString()) {
+      const tuples: Array<unknown> = [...rawReply];
+      for (let i = 0; i < tuples.length; i += 2) {
+        const value = tuples[i + 1];
+        switch (String(tuples[i])) {
           case 'dataset.percentage':
           case 'peak.percentage':
           case 'allocator-fragmentation.ratio':
           case 'allocator-rss.ratio':
           case 'rss-overhead.ratio':
           case 'fragmentation':
-            reply[rawReply[i++].toString()] = transformDoubleReply[2](rawReply[i++] as unknown as BlobStringReply, preserve, typeMapping);
+            tuples[i + 1] = transformDoubleReply[2](value as BlobStringReply, preserve, typeMapping);
             break;
-          default: {
-            const key = rawReply[i++].toString();
-            const value = rawReply[i++];
+          default:
             // 'db.N' entries are maps, which RESP2 sends as flat [key, value, ...] arrays.
-            reply[key] = Array.isArray(value) ?
-              transformTuplesReply(value as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping) as unknown as NumberReply :
-              value;
-          }
+            if (Array.isArray(value)) {
+              tuples[i + 1] = transformTuplesReply(value as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping);
+            }
         }
-        
       }
 
-      return reply as unknown as MemoryStatsReply;
+      return transformTuplesReply(tuples as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping) as unknown as MemoryStatsReply;
     },
     3: undefined as unknown as () => MemoryStatsReply
   }
