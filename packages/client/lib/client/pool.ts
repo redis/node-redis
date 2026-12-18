@@ -756,6 +756,7 @@ export class RedisClientPool<
 
   destroy() {
     this._self.#destroyCount++;
+    clearTimeout(this._self.cleanupTimeout);
     const idleClients = [...this._self.#idleClients];
     const clientsInUse = [...this._self.#clientsInUse];
     for (const client of clientsInUse) {

@@ -192,6 +192,24 @@ describe('RedisClientPool', () => {
     assert.equal(pool.isOpen, false, 'isOpen should be false after destroy');
   }, GLOBAL.SERVERS.OPEN);
 
+  testUtils.testWithClientPool('destroy clears the pending idle cleanup timer', async pool => {
+    // two overlapping tasks grow the pool past `minimum`, so returning them schedules a cleanup
+    await Promise.all([pool.ping(), pool.ping()]);
+    const { cleanupTimeout } = pool;
+    assert.ok(cleanupTimeout, 'a cleanup should be scheduled');
+
+    const clearTimeoutSpy = spy(global, 'clearTimeout');
+    try {
+      pool.destroy();
+      assert.ok(clearTimeoutSpy.calledWith(cleanupTimeout));
+    } finally {
+      clearTimeoutSpy.restore();
+    }
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    poolOptions: { minimum: 1, maximum: 2 }
+  });
+
   describe('connect after destroy with tasks in flight', () => {
     // Regression: a task that settled after destroy() put its destroyed member back in the pool, so
     // after connect() the pool held more members than maximum and kept handing out the dead ones.
