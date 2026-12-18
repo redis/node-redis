@@ -20,18 +20,6 @@ type FunctionStatsReply = TuplesToMapReply<[
   [BlobStringReply<'engines'>, Engines]
 ]>;
 
-type FunctionStatsResp2Reply = {
-  running_script: null | {
-    name: BlobStringReply;
-    command: BlobStringReply;
-    duration_ms: NumberReply;
-  };
-  engines: Record<string, {
-    libraries_count: NumberReply;
-    functions_count: NumberReply;
-  }>;
-};
-
 export default {
   IS_READ_ONLY: true,
   parseCommand(parser: CommandParser) {
@@ -67,7 +55,7 @@ export default {
         }
       }
 
-      return toMap(tuples) as unknown as FunctionStatsResp2Reply;
+      return toMap(tuples) as unknown as FunctionStatsReply;
     },
     3: undefined as unknown as () => FunctionStatsReply
   }
