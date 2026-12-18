@@ -53,7 +53,7 @@ export const transformDoubleReply = {
 
     switch (double) {
       case String: {
-        return reply as unknown as DoubleReply;
+        return (Buffer.isBuffer(reply) ? reply.toString() : reply) as unknown as DoubleReply;
       }
       default: {
         let ret: number;
