@@ -1,6 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { Command, TuplesToMapReply, BlobStringReply, NullReply, NumberReply, MapReply, Resp2Reply, UnwrapReply } from '../RESP/types';
-import { isNullReply } from './generic-transformers';
+import { Command, TuplesToMapReply, BlobStringReply, NullReply, NumberReply, MapReply, Resp2Reply, UnwrapReply, TypeMapping, ArrayReply } from '../RESP/types';
+import { transformTuplesReply } from './generic-transformers';
 
 type RunningScript = NullReply | TuplesToMapReply<[
   [BlobStringReply<'name'>, BlobStringReply],
@@ -20,51 +20,55 @@ type FunctionStatsReply = TuplesToMapReply<[
   [BlobStringReply<'engines'>, Engines]
 ]>;
 
+type FunctionStatsResp2Reply = {
+  running_script: null | {
+    name: BlobStringReply;
+    command: BlobStringReply;
+    duration_ms: NumberReply;
+  };
+  engines: Record<string, {
+    libraries_count: NumberReply;
+    functions_count: NumberReply;
+  }>;
+};
+
 export default {
   IS_READ_ONLY: true,
   parseCommand(parser: CommandParser) {
     parser.push('FUNCTION', 'STATS');
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<FunctionStatsReply>>) => {
-      return {
-        running_script: transformRunningScript(reply[1]),
-        engines: transformEngines(reply[3])
-      };
+    2: (
+      reply: UnwrapReply<Resp2Reply<FunctionStatsReply>>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ) => {
+      const toMap = (tuples: Array<unknown>) => transformTuplesReply(
+        tuples as unknown as ArrayReply<BlobStringReply>,
+        preserve,
+        typeMapping
+      );
+
+      const tuples = [...(reply as unknown as Array<unknown>)];
+      for (let i = 0; i < tuples.length; i += 2) {
+        const key = tuples[i]?.toString(),
+          value = tuples[i + 1];
+        if (!Array.isArray(value)) continue;
+
+        if (key === 'running_script') {
+          tuples[i + 1] = toMap(value);
+        } else if (key === 'engines') {
+          const engines = [...value];
+          for (let j = 1; j < engines.length; j += 2) {
+            engines[j] = toMap(engines[j] as Array<unknown>);
+          }
+          tuples[i + 1] = toMap(engines);
+        }
+      }
+
+      return toMap(tuples) as unknown as FunctionStatsResp2Reply;
     },
     3: undefined as unknown as () => FunctionStatsReply
   }
 } as const satisfies Command;
-
-function transformRunningScript(reply: Resp2Reply<RunningScript>) {
-  if (isNullReply(reply)) {
-    return null;
-  }
-
-  const unwraped = reply as unknown as UnwrapReply<typeof reply>;
-  return {
-    name: unwraped[1],
-    command: unwraped[3],
-    duration_ms: unwraped[5]
-  };
-}
-
-function transformEngines(reply: Resp2Reply<Engines>) {
-  const unwraped = reply as unknown as UnwrapReply<typeof reply>;
-
-  const engines: Record<string, {
-    libraries_count: NumberReply;
-    functions_count: NumberReply;
-  }> = {};
-  for (let i = 0; i < unwraped.length; i++) {
-    const name = unwraped[i] as BlobStringReply,
-      stats = unwraped[++i] as Resp2Reply<Engine>,
-      unwrapedStats = stats as unknown as UnwrapReply<typeof stats>;
-    engines[name.toString()] = {
-      libraries_count: unwrapedStats[1],
-      functions_count: unwrapedStats[3]
-    };
-  }
-
-  return engines;
-}
