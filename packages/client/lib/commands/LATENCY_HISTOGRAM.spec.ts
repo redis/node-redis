@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import testUtils, { GLOBAL } from "../test-utils";
 import LATENCY_HISTOGRAM from "./LATENCY_HISTOGRAM";
 import { parseArgs } from "./generic-transformers";
+import { RESP_TYPES } from "../RESP/decoder";
 
 describe("LATENCY HISTOGRAM", () => {
   describe("transformArguments", () => {
@@ -18,6 +19,92 @@ describe("LATENCY HISTOGRAM", () => {
         "LATENCY",
         "HISTOGRAM",
       ]);
+    });
+  });
+
+  describe("transformReply", () => {
+    const rawReply = [
+      "set",
+      ["calls", 2, "histogram_usec", [1, 1, 2, 1]],
+      "get",
+      ["calls", 1, "histogram_usec", [4, 1]],
+    ] as Parameters<typeof LATENCY_HISTOGRAM.transformReply[2]>[0];
+    const transformReply = LATENCY_HISTOGRAM.transformReply[2];
+
+    it("returns a plain object by default", () => {
+      assert.deepEqual(transformReply(rawReply), {
+        set: {
+          calls: 2,
+          histogram_usec: {
+            "1": 1,
+            "2": 1,
+          },
+        },
+        get: {
+          calls: 1,
+          histogram_usec: {
+            "4": 1,
+          },
+        },
+      });
+    });
+
+    it("honors the MAP typeMapping (Map)", () => {
+      const reply = transformReply(rawReply, undefined, {
+        [RESP_TYPES.MAP]: Map,
+      }) as unknown as Map<string, Map<string, unknown>>;
+
+      assert.ok(reply instanceof Map);
+      assert.deepEqual(
+        reply,
+        new Map([
+          [
+            "set",
+            new Map<string, unknown>([
+              ["calls", 2],
+              [
+                "histogram_usec",
+                new Map([
+                  ["1", 1],
+                  ["2", 1],
+                ]),
+              ],
+            ]),
+          ],
+          [
+            "get",
+            new Map<string, unknown>([
+              ["calls", 1],
+              ["histogram_usec", new Map([["4", 1]])],
+            ]),
+          ],
+        ]),
+      );
+    });
+
+    it("honors the MAP typeMapping (Array)", () => {
+      const reply = transformReply(rawReply, undefined, {
+        [RESP_TYPES.MAP]: Array,
+      }) as unknown as Array<unknown>;
+
+      assert.deepEqual(reply, [
+        "set",
+        ["calls", 2, "histogram_usec", [1, 1, 2, 1]],
+        "get",
+        ["calls", 1, "histogram_usec", [4, 1]],
+      ]);
+    });
+
+    it("honors the MAP typeMapping for an empty reply", () => {
+      assert.deepEqual(transformReply([]), {});
+      assert.deepEqual(
+        transformReply([], undefined, { [RESP_TYPES.MAP]: Map }),
+        new Map(),
+      );
+      assert.deepEqual(
+        transformReply([], undefined, { [RESP_TYPES.MAP]: Array }),
+        [],
+      );
     });
   });
 
