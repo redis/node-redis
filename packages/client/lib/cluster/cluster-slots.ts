@@ -1008,8 +1008,12 @@ export default class RedisClusterSlots<
       })
       .on(SMIGRATED_EVENT, this.#handleSmigrated)
       .on('__MOVED', async (allPubSubListeners: PubSubListeners) => {
-        await this.rediscover(client);
-        this.#resubscribe(allPubSubListeners);
+        try {
+          await this.rediscover(client);
+          this.#resubscribe(allPubSubListeners);
+        } catch (err) {
+          if (this.#isOpen) this.#emit('error', err);
+        }
       });
 
     return client;

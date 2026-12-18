@@ -1705,5 +1705,109 @@ describe('RedisClusterSlots', () => {
         await serverB.close();
       }
     });
+
+    describe('__MOVED listener error handling', () => {
+      it('emits error instead of unhandled rejection when rediscover rejects while cluster is open', async function () {
+        this.timeout(5000);
+
+        let port = 0;
+        const server = createMockRedisServer(() => buildSlotsReply([
+          { from: 0, to: 16383, port, id: 'nodeA' }
+        ]), []);
+        port = await server.listen();
+
+        const emittedErrors: unknown[] = [];
+        const unhandledRejections: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandledRejections.push(reason);
+        process.on('unhandledRejection', onUnhandled);
+
+        let resubscribeCalled = false;
+        let slots: TestSlots | undefined;
+        try {
+          slots = new RedisClusterSlots({
+            rootNodes: [{ socket: { host: '127.0.0.1', port } }],
+            defaults: {
+              socket: { reconnectStrategy: false, connectTimeout: 500 },
+              disableClientInfo: true
+            },
+            RESP: 2 as const
+          }, (event, ...args) => {
+            if (event === 'error') emittedErrors.push(args[0]);
+            return true;
+          }, 'test-moved-open', () => {
+            resubscribeCalled = true;
+          });
+
+          await slots.connect();
+          const client = await slots.nodeClient(slots.masters[0]);
+
+          const rediscoverErr = new Error('rediscover failed');
+          slots.rediscover = async () => {
+            throw rediscoverErr;
+          };
+
+          client.emit('__MOVED', {} as never);
+          await sleep(50);
+
+          assert.deepEqual(unhandledRejections, []);
+          assert.deepEqual(emittedErrors, [rediscoverErr]);
+          assert.equal(resubscribeCalled, false);
+        } finally {
+          process.off('unhandledRejection', onUnhandled);
+          slots?.destroy();
+          await server.close();
+        }
+      });
+
+      it('swallows rediscover rejection without emitting error after cluster is destroyed', async function () {
+        this.timeout(5000);
+
+        let port = 0;
+        const server = createMockRedisServer(() => buildSlotsReply([
+          { from: 0, to: 16383, port, id: 'nodeA' }
+        ]), []);
+        port = await server.listen();
+
+        const emittedErrors: unknown[] = [];
+        const unhandledRejections: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandledRejections.push(reason);
+        process.on('unhandledRejection', onUnhandled);
+
+        let slots: TestSlots | undefined;
+        try {
+          slots = new RedisClusterSlots({
+            rootNodes: [{ socket: { host: '127.0.0.1', port } }],
+            defaults: {
+              socket: { reconnectStrategy: false, connectTimeout: 500 },
+              disableClientInfo: true
+            },
+            RESP: 2 as const
+          }, (event, ...args) => {
+            if (event === 'error') emittedErrors.push(args[0]);
+            return true;
+          }, 'test-moved-destroyed');
+
+          await slots.connect();
+          const client = await slots.nodeClient(slots.masters[0]);
+
+          let rejectRediscover!: (err: Error) => void;
+          slots.rediscover = () => new Promise<void>((_, reject) => {
+            rejectRediscover = reject;
+          });
+
+          client.emit('__MOVED', {} as never);
+          slots.destroy();
+          rejectRediscover(new Error('Cluster closed'));
+          await sleep(50);
+
+          assert.deepEqual(unhandledRejections, []);
+          assert.deepEqual(emittedErrors, []);
+        } finally {
+          process.off('unhandledRejection', onUnhandled);
+          slots?.destroy();
+          await server.close();
+        }
+      });
+    });
   });
 });
