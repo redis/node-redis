@@ -17,13 +17,81 @@ describe('XINFO STREAM', () => {
       ['length', 1, 'first-entry', ['1-1', ['field', 'value']], 'last-entry', null],
       undefined,
       { [RESP_TYPES.MAP]: Map }
-    ) as unknown as Record<string, { message: unknown } | null>;
+    ) as unknown as Map<string, { message: unknown } | null>;
 
-    const firstEntry = reply['first-entry'];
-    assert.ok(firstEntry !== null);
+    const firstEntry = reply.get('first-entry');
+    assert.ok(firstEntry);
     assert.ok(firstEntry.message instanceof Map);
     assert.deepEqual(firstEntry.message, new Map([['field', 'value']]));
-    assert.equal(reply['last-entry'], null);
+    assert.equal(reply.get('last-entry'), null);
+  });
+
+  describe('transformReply', () => {
+    const rawReply = [
+      'length', 2,
+      'radix-tree-keys', 1,
+      'radix-tree-nodes', 2,
+      'last-generated-id', '2-0',
+      'max-deleted-entry-id', '0-0',
+      'entries-added', 2,
+      'recorded-first-entry-id', '1-0',
+      'groups', 1,
+      'first-entry', ['1-0', ['field', 'a']],
+      'last-entry', ['2-0', ['field', 'b']]
+    ];
+    const transformReply = XINFO_STREAM.transformReply[2];
+
+    it('returns a plain object by default', () => {
+      assert.deepEqual(transformReply(rawReply), {
+        length: 2,
+        'radix-tree-keys': 1,
+        'radix-tree-nodes': 2,
+        'last-generated-id': '2-0',
+        'max-deleted-entry-id': '0-0',
+        'entries-added': 2,
+        'recorded-first-entry-id': '1-0',
+        groups: 1,
+        'first-entry': {
+          id: '1-0',
+          message: { field: 'a' }
+        },
+        'last-entry': {
+          id: '2-0',
+          message: { field: 'b' }
+        }
+      });
+    });
+
+    it('honors the MAP typeMapping (Map)', () => {
+      const reply = transformReply(rawReply, undefined, {
+        [RESP_TYPES.MAP]: Map
+      }) as unknown as Map<string, unknown>;
+
+      assert.ok(reply instanceof Map);
+      assert.equal(reply.get('length'), 2);
+      assert.equal(reply.get('groups'), 1);
+      assert.deepEqual(reply.get('first-entry'), {
+        id: '1-0',
+        message: new Map([['field', 'a']])
+      });
+      assert.deepEqual(reply.get('last-entry'), {
+        id: '2-0',
+        message: new Map([['field', 'b']])
+      });
+    });
+
+    it('honors the MAP typeMapping (Array)', () => {
+      assert.deepEqual(
+        transformReply(rawReply, undefined, {
+          [RESP_TYPES.MAP]: Array
+        }),
+        [
+          ...rawReply.slice(0, -4),
+          'first-entry', { id: '1-0', message: ['field', 'a'] },
+          'last-entry', { id: '2-0', message: ['field', 'b'] }
+        ]
+      );
+    });
   });
 
   // With a BLOB_STRING -> Buffer mapping the reply keys are Buffers, so they have to be compared as strings
