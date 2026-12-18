@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import testUtils, { GLOBAL } from '../test-utils';
 import ACL_GETUSER from './ACL_GETUSER';
 import { parseArgs } from './generic-transformers';
+import { RESP_TYPES } from '../RESP/decoder';
 
 describe('ACL GETUSER', () => {
   testUtils.isVersionGreaterThanHook([6]);
@@ -18,6 +19,72 @@ describe('ACL GETUSER', () => {
       (ACL_GETUSER.transformReply[2] as unknown as (reply: unknown) => unknown)(null),
       null
     );
+  });
+
+  describe('transformReply', () => {
+    const selector = [
+      'commands', '-@all +get',
+      'keys', '%R~key*',
+      'channels', ''
+    ];
+    const rawReply = [
+      'flags', ['on', 'nopass'],
+      'passwords', [],
+      'commands', '+@all',
+      'keys', '~*',
+      'channels', '&*',
+      'selectors', [selector]
+    ] as unknown as Parameters<typeof ACL_GETUSER.transformReply[2]>[0];
+    const transformReply = ACL_GETUSER.transformReply[2];
+
+    it('returns a plain object by default', () => {
+      assert.deepEqual(transformReply(rawReply), {
+        flags: ['on', 'nopass'],
+        passwords: [],
+        commands: '+@all',
+        keys: '~*',
+        channels: '&*',
+        selectors: [{
+          commands: '-@all +get',
+          keys: '%R~key*',
+          channels: ''
+        }]
+      });
+    });
+
+    it('does not add fields the server did not send', () => {
+      // Redis 6.0 replies without channels and selectors
+      assert.deepEqual(
+        Object.keys(transformReply([
+          'flags', ['on'],
+          'passwords', [],
+          'commands', '+@all',
+          'keys', ['*']
+        ] as unknown as typeof rawReply)!),
+        ['flags', 'passwords', 'commands', 'keys']
+      );
+    });
+
+    it('honors the MAP typeMapping (Map)', () => {
+      const user = transformReply(rawReply, undefined, {
+        [RESP_TYPES.MAP]: Map
+      }) as unknown as Map<string, unknown>;
+
+      assert.ok(user instanceof Map);
+      assert.equal(user.get('commands'), '+@all');
+      const [selectorReply] = user.get('selectors') as Array<Map<string, unknown>>;
+      assert.ok(selectorReply instanceof Map);
+      assert.equal(selectorReply.get('keys'), '%R~key*');
+    });
+
+    it('honors the MAP typeMapping (Array)', () => {
+      assert.deepEqual(
+        transformReply(rawReply, undefined, {
+          [RESP_TYPES.MAP]: Array
+        }),
+        rawReply
+      );
+    });
   });
 
   testUtils.testWithClient('client.aclGetUser', async client => {
