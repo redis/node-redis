@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { TuplesToMapReply, BlobStringReply, NumberReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { TuplesToMapReply, BlobStringReply, NumberReply, UnwrapReply, Resp2Reply, Command, TypeMapping, ArrayReply } from '../RESP/types';
+import { transformTuplesReply } from './generic-transformers';
 
 export type BackupState = 'idle' | 'pending' | 'snapshotting' | 'incrementing' | 'sealed' | 'failed';
 
@@ -19,12 +20,16 @@ export default {
     parser.push('BACKUP', 'STATUS');
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<BackupStatusReply>>) => ({
-      state: reply[1],
-      error: reply[3],
-      start_time: reply[5],
-      end_time: reply[7]
-    }),
+    2: (
+      reply: UnwrapReply<Resp2Reply<BackupStatusReply>>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ) => transformTuplesReply(
+      reply as unknown as ArrayReply<BlobStringReply>,
+      preserve,
+      typeMapping
+    ) as unknown as BackupStatusReply,
     3: undefined as unknown as () => BackupStatusReply
   }
 } as const satisfies Command;
