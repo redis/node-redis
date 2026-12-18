@@ -65,22 +65,19 @@ export default {
     // TODO: is there a "type safe" way to do it?
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
     2(reply: Array<unknown>, preserve?: any, typeMapping?: TypeMapping) {
-      const parsedReply: Partial<XInfoStreamReply['DEFAULT']> = {};
-
-      for (let i = 0; i < reply.length; i += 2) {
-        switch (keyToString(reply[i])) {
-          case 'first-entry':
-          case 'last-entry':
-            parsedReply[reply[i] as ('first-entry' | 'last-entry')] = transformEntry(reply[i + 1] as RawEntry, typeMapping);
-            break;
-
-          default:
-            parsedReply[reply[i] as keyof typeof parsedReply] = reply[i + 1] as never;
-            break;
+      const tuples = [...reply];
+      for (let i = 0; i < tuples.length; i += 2) {
+        const key = keyToString(tuples[i]);
+        if (key === 'first-entry' || key === 'last-entry') {
+          tuples[i + 1] = transformEntry(tuples[i + 1] as RawEntry, typeMapping);
         }
       }
 
-      return parsedReply as XInfoStreamReply['DEFAULT'];
+      return transformTuplesReply(
+        tuples as unknown as ArrayReply<BlobStringReply>,
+        preserve,
+        typeMapping
+      ) as unknown as XInfoStreamReply;
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
     3(reply: Map<string, unknown> | Array<unknown> | Record<string, unknown>, preserve?: any, typeMapping?: TypeMapping) {
