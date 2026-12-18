@@ -3,6 +3,7 @@ import testUtils, { GLOBAL } from '../test-utils';
 import FUNCTION_LIST from './FUNCTION_LIST';
 import { MATH_FUNCTION, loadMathFunction } from './FUNCTION_LOAD.spec';
 import { parseArgs } from './generic-transformers';
+import { RESP_TYPES } from '../RESP/decoder';
 
 describe('FUNCTION LIST', () => {
   testUtils.isVersionGreaterThanHook([7]);
@@ -49,6 +50,53 @@ describe('FUNCTION LIST', () => {
           LIBRARYNAME: undefined
         }),
         ['FUNCTION', 'LIST']
+      );
+    });
+  });
+
+  describe('transformReply', () => {
+    const rawFunction = [
+      'name', 'square',
+      'description', null,
+      'flags', ['no-writes']
+    ];
+    const rawReply = [[
+      'library_name', 'math',
+      'engine', 'LUA',
+      'functions', [rawFunction]
+    ]] as unknown as Parameters<typeof FUNCTION_LIST.transformReply[2]>[0];
+
+    it('returns plain objects by default', () => {
+      assert.deepEqual(FUNCTION_LIST.transformReply[2](rawReply), [{
+        library_name: 'math',
+        engine: 'LUA',
+        functions: [{
+          name: 'square',
+          description: null,
+          flags: ['no-writes']
+        }]
+      }]);
+    });
+
+    it('honors the MAP typeMapping (Map)', () => {
+      const [library] = FUNCTION_LIST.transformReply[2](rawReply, undefined, {
+        [RESP_TYPES.MAP]: Map
+      }) as unknown as Array<Map<string, unknown>>;
+
+      assert.ok(library instanceof Map);
+      assert.equal(library.get('library_name'), 'math');
+      const [fn] = library.get('functions') as Array<Map<string, unknown>>;
+      assert.ok(fn instanceof Map);
+      assert.equal(fn.get('name'), 'square');
+      assert.deepEqual(fn.get('flags'), ['no-writes']);
+    });
+
+    it('honors the MAP typeMapping (Array)', () => {
+      assert.deepEqual(
+        FUNCTION_LIST.transformReply[2](rawReply, undefined, {
+          [RESP_TYPES.MAP]: Array
+        }),
+        rawReply
       );
     });
   });
