@@ -18,6 +18,7 @@ Those are now aligned to return the proper types. For more details on protocol t
 ## Default behavior changes (v5 default -> v6 default)
 
   - `GEOSEARCH_WITH`, `GEORADIUS_WITH`, `GEORADIUS_RO_WITH`, `GEORADIUSBYMEMBER_WITH`, `GEORADIUSBYMEMBER_RO_WITH` - `distance`, `coordinates.longitude`, and `coordinates.latitude` are now `number` (previously `string`).
+  - `GEOPOS` - `longitude` and `latitude` are now `number` on both protocols. To keep strings on RESP2, map `RESP_TYPES.DOUBLE` to `String`.
   - `CF.INSERTNX` changed from `Array<boolean>` to `Array<number>`.
 
 

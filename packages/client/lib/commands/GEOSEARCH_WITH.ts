@@ -22,6 +22,18 @@ export interface GeoReplyWithMember {
   };
 }
 
+export function parseGeoDouble(value: unknown, typeMapping?: TypeMapping): DoubleReply {
+  if (typeof value !== 'number') {
+    return transformDoubleReply[2](value as BlobStringReply, undefined, typeMapping);
+  }
+
+  if (typeMapping?.[RESP_TYPES.DOUBLE] === String) {
+    return value.toString() as unknown as DoubleReply;
+  }
+
+  return value as unknown as DoubleReply;
+}
+
 export default {
   parseCommand(
     parser: CommandParser,
@@ -47,20 +59,6 @@ export default {
       hashIndex = replyWithSet.has(GEO_REPLY_WITH.HASH) && ++index,
       coordinatesIndex = replyWithSet.has(GEO_REPLY_WITH.COORDINATES) && ++index;
 
-    const doubleMapping = typeMapping ? typeMapping[RESP_TYPES.DOUBLE] : undefined;
-
-    const parseDouble = (value: unknown) => {
-      if (typeof value !== 'number') {
-        return transformDoubleReply[2](value as BlobStringReply, undefined, typeMapping);
-      }
-
-      if (doubleMapping === String) {
-        return value.toString() as unknown as DoubleReply;
-      }
-
-      return value as unknown as DoubleReply;
-    };
-
     return reply.map(raw => {
       const unwrapped = raw as unknown as UnwrapReply<typeof raw>;
 
@@ -69,7 +67,7 @@ export default {
       };
 
       if (distanceIndex) {
-        item.distance = parseDouble(unwrapped[distanceIndex]);
+        item.distance = parseGeoDouble(unwrapped[distanceIndex], typeMapping);
       }
 
       if (hashIndex) {
@@ -79,8 +77,8 @@ export default {
       if (coordinatesIndex) {
         const [longitude, latitude] = unwrapped[coordinatesIndex] as [DoubleReply, DoubleReply];
         item.coordinates = {
-          longitude: parseDouble(longitude),
-          latitude: parseDouble(latitude)
+          longitude: parseGeoDouble(longitude, typeMapping),
+          latitude: parseGeoDouble(latitude, typeMapping)
         };
       }
 

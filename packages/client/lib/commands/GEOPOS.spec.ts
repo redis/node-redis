@@ -1,4 +1,5 @@
-import { strict as assert, fail } from 'node:assert';
+import { strict as assert } from 'node:assert';
+import { RESP_TYPES } from '../RESP/decoder';
 import testUtils, { GLOBAL } from '../test-utils';
 import GEOPOS from './GEOPOS';
 import { parseArgs } from './generic-transformers';
@@ -30,48 +31,41 @@ describe('GEOPOS', () => {
     cluster: GLOBAL.CLUSTERS.OPEN
   });
 
-  testUtils.testAll('geoPos with member', async client => {
-    const coordinates = {
-      longitude: '-122.06429868936538696',
-      latitude: '37.37749628831998194'
-    };
+  for (const RESP of [2, 3] as const) {
+    testUtils.testAll(`geoPos with member (RESP${RESP})`, async client => {
+      const coordinates = {
+        longitude: '-122.06429868936538696',
+        latitude: '37.37749628831998194'
+      };
 
-    await client.geoAdd('key', {
-      member: 'member',
-      ...coordinates
+      await client.geoAdd('key', {
+        member: 'member',
+        ...coordinates
+      });
+
+      const [position, missing] = await client.geoPos('key', ['member', 'missing']);
+      assert.equal(missing, null);
+      assert.ok(position);
+      assert.equal(typeof position.longitude, 'number');
+      assert.equal(typeof position.latitude, 'number');
+
+      // Redis < 8 returns 14 decimal places, Redis 8+ returns 17.
+      assert.ok(compareWithPrecision(position.longitude, coordinates.longitude, 13));
+      assert.ok(compareWithPrecision(position.latitude, coordinates.latitude, 13));
+
+      const [mapped] = await client
+        .withTypeMapping({ [RESP_TYPES.DOUBLE]: String, [RESP_TYPES.BLOB_STRING]: Buffer })
+        .geoPos('key', 'member');
+      assert.ok(mapped);
+      assert.equal(typeof mapped.longitude, 'string');
+      assert.equal(typeof mapped.latitude, 'string');
+      assert.equal(Number(mapped.longitude), position.longitude);
+      assert.equal(Number(mapped.latitude), position.latitude);
+    }, {
+      client: { ...GLOBAL.SERVERS.OPEN, clientOptions: { RESP } },
+      cluster: { ...GLOBAL.CLUSTERS.OPEN, clusterConfiguration: { RESP } }
     });
-
-    const result = await client.geoPos('key', 'member');
-
-    /**
-     *  - Redis < 8: Returns coordinates with 14 decimal places (e.g., "-122.06429868936539")
-     *  - Redis 8+:  Returns coordinates with 17 decimal places (e.g., "-122.06429868936538696")
-     *
-     */
-    const PRECISION = 13; // Number of decimal places to compare
-
-    if (result && result.length === 1 && result[0] != null) {
-      const { longitude, latitude } = result[0];
-
-      assert.ok(
-        compareWithPrecision(longitude, coordinates.longitude, PRECISION),
-        `Longitude mismatch: ${longitude} vs ${coordinates.longitude}`
-      );
-      assert.ok(
-        compareWithPrecision(latitude, coordinates.latitude, PRECISION),
-        `Latitude mismatch: ${latitude} vs ${coordinates.latitude}`
-      );
-
-    } else {
-      assert.fail('Expected a valid result');
-    }
-
-
-
-  }, {
-    client: GLOBAL.SERVERS.OPEN,
-    cluster: GLOBAL.CLUSTERS.OPEN
-  });
+  }
 });
 
 describe('compareWithPrecision', () => {
@@ -161,6 +155,6 @@ describe('compareWithPrecision', () => {
   });
 });
 
-export const compareWithPrecision = (actual: string, expected: string, decimals: number): boolean => {
+export const compareWithPrecision = (actual: number | string, expected: string, decimals: number): boolean => {
   return Math.abs(Number(actual) - Number(expected)) < Math.pow(10, -decimals);
 };
