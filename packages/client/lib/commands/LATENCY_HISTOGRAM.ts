@@ -1,6 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { Command } from '../RESP/types';
-import { transformTuplesToMap } from './generic-transformers';
+import { ArrayReply, BlobStringReply, Command, TypeMapping } from '../RESP/types';
+import { transformTuplesReply } from './generic-transformers';
 
 type RawHistogram = [string, number, string, number[]];
 
@@ -8,8 +8,6 @@ type Histogram = Record<string, {
   calls: number;
   histogram_usec: Record<string, number>;
 }>;
-
-const id = (n: number) => n;
 
 export default {
   IS_READ_ONLY: true,
@@ -21,17 +19,22 @@ export default {
     parser.push(...args);
   },
   transformReply: {
-    2: (reply: (string | RawHistogram)[]): Histogram => {
-      const result: Histogram = {};
-      if (reply.length === 0) return result;
-      for (let i = 1; i < reply.length; i += 2) {
-        const histogram = reply[i] as RawHistogram;
-        result[reply[i - 1] as string] = {
-          calls: histogram[1],
-          histogram_usec: transformTuplesToMap(histogram[3], id),
-        };
+    2: (reply: (string | RawHistogram)[], preserve?: unknown, typeMapping?: TypeMapping): Histogram => {
+      const tuples: Array<unknown> = [];
+      for (let i = 0; i < reply.length; i += 2) {
+        const histogram = reply[i + 1] as RawHistogram;
+        const entryTuples = [
+          histogram[0],
+          histogram[1],
+          histogram[2],
+          transformTuplesReply(histogram[3] as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping),
+        ];
+        tuples.push(
+          reply[i],
+          transformTuplesReply(entryTuples as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping),
+        );
       }
-      return result;
+      return transformTuplesReply(tuples as unknown as ArrayReply<BlobStringReply>, preserve, typeMapping) as unknown as Histogram;
     },
     3: undefined as unknown as () => Histogram,
   }
