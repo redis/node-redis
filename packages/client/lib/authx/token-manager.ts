@@ -137,6 +137,7 @@ export class TokenManager<T> {
   private refreshTimeout: NodeJS.Timeout | null = null;
   private listener: TokenStreamListener<T> | null = null;
   private retryAttempt: number = 0;
+  private generation: number = 0;
 
   constructor(
     private readonly identityProvider: IdentityProvider<T>,
@@ -214,13 +215,22 @@ export class TokenManager<T> {
 
   private async refresh(): Promise<void> {
     if (!this.listener) {
-      throw new Error('TokenManager is not running, but refresh was called');
+      return;
     }
 
+    const generation = this.generation;
+
     try {
-      await this.identityProvider.requestToken().then(this.handleNewToken);
+      const tokenResponse = await this.identityProvider.requestToken();
+      if (!this.listener || this.generation !== generation) {
+        return;
+      }
+      await this.handleNewToken(tokenResponse);
       this.retryAttempt = 0;
     } catch (error) {
+      if (!this.listener || this.generation !== generation) {
+        return;
+      }
 
       if (this.shouldRetry(error)) {
         this.retryAttempt++;
@@ -236,11 +246,14 @@ export class TokenManager<T> {
 
   private handleNewToken = async ({ token: nativeToken, ttlMs }: TokenResponse<T>): Promise<void> => {
     if (!this.listener) {
-      throw new Error('TokenManager is not running, but a new token was received');
+      return;
     }
     const token = this.wrapAndSetCurrentToken(nativeToken, ttlMs);
     this.listener.onNext(token);
 
+    if (!this.listener) {
+      return;
+    }
     this.scheduleNextRefresh(this.calculateRefreshTime(token));
   }
 
@@ -299,6 +312,7 @@ export class TokenManager<T> {
     this.listener = null;
     this.currentToken = null;
     this.retryAttempt = 0;
+    this.generation++;
   }
 
   /**
