@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import testUtils, { GLOBAL } from '../test-utils';
+import { RESP_TYPES } from '../RESP/decoder';
 import ZADD from './ZADD';
 import { parseArgs } from './generic-transformers';
 
@@ -130,6 +131,17 @@ describe('ZADD', () => {
       );
     });
   });
+
+  for (const RESP of [2, 3] as const) {
+    testUtils.testWithClient(`RESP${RESP} respects the integer mapping for ZADD counts`, async client => {
+      const mapped = client.withTypeMapping({ [RESP_TYPES.NUMBER]: String });
+      assert.equal(await mapped.zAdd('key', { value: 'a', score: 1 }), '1');
+      assert.equal(await mapped.zAdd('key', { value: 'a', score: 2 }), '0');
+    }, {
+      ...GLOBAL.SERVERS.OPEN,
+      clientOptions: { RESP }
+    });
+  }
 
   testUtils.testAll('zAdd', async client => {
     assert.equal(
