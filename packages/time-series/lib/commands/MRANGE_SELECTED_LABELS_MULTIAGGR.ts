@@ -70,7 +70,7 @@ export default {
       return resp2MapToValue(reply, ([_key, labels, samples]) => {
         return {
           labels: transformRESP2Labels(labels, typeMapping),
-          samples: transformMultiAggregationSamplesReply[2](samples)
+          samples: transformMultiAggregationSamplesReply[2](samples, _, typeMapping)
         };
       }, typeMapping);
     },

@@ -60,7 +60,7 @@ export default {
   transformReply: {
     2(reply: TsMRangeMultiRawReply2, _?: unknown, typeMapping?: TypeMapping) {
       return resp2MapToValue(reply, ([_key, _labels, samples]) => {
-        return transformMultiAggregationSamplesReply[2](samples);
+        return transformMultiAggregationSamplesReply[2](samples, _, typeMapping);
       }, typeMapping);
     },
     3(reply: TsMRangeMultiRawReply3) {

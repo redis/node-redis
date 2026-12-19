@@ -35,7 +35,7 @@ export function createTransformMGetLabelsReply<T extends RawLabelValue>() {
       return resp2MapToValue(reply, ([, labels, sample]) => {
         return {
           labels: transformRESP2Labels(labels, typeMapping),
-          sample: transformNullableSampleReply[2](sample)
+          sample: transformNullableSampleReply[2](sample, _, typeMapping)
         };
       }, typeMapping);
     },

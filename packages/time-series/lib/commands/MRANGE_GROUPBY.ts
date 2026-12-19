@@ -107,7 +107,7 @@ export default {
     2(reply: TsMRangeGroupByRawReply2, _?: unknown, typeMapping?: TypeMapping) {
       return resp2MapToValue(reply, ([_key, _labels, samples]) => {
         return {
-          samples: transformSamplesReply[2](samples)
+          samples: transformSamplesReply[2](samples, _, typeMapping)
         };
       }, typeMapping);
     },

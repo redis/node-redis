@@ -9,7 +9,7 @@ import {
   transformMultiAggregationSamplesReply
 } from './helpers';
 import { TimeSeriesAggregationType } from './CREATERULE';
-import { Resp2Reply } from '@redis/client/dist/lib/RESP/types';
+import { Resp2Reply, TypeMapping } from '@redis/client/dist/lib/RESP/types';
 import { TimeSeriesBucketTimestamp } from './RANGE';
 
 export type TimeSeriesAggregationTypeList = [TimeSeriesAggregationType, ...Array<TimeSeriesAggregationType>];
@@ -87,8 +87,9 @@ export default {
     transformRangeMultiArguments(...args);
   },
   transformReply: {
-    2(reply: Resp2Reply<MultiAggregationSamplesRawReply>) {
-      return transformMultiAggregationSamplesReply[2](reply);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+    2(reply: Resp2Reply<MultiAggregationSamplesRawReply>, preserve?: any, typeMapping?: TypeMapping) {
+      return transformMultiAggregationSamplesReply[2](reply, preserve, typeMapping);
     },
     3(reply: MultiAggregationSamplesRawReply) {
       return transformMultiAggregationSamplesReply[3](reply);

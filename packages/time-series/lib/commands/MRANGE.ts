@@ -57,7 +57,7 @@ export default {
   transformReply: {
     2(reply: TsMRangeRawReply2, _?: unknown, typeMapping?: TypeMapping) {
       return resp2MapToValue(reply, ([_key, _labels, samples]) => {
-        return transformSamplesReply[2](samples);
+        return transformSamplesReply[2](samples, _, typeMapping);
       }, typeMapping);
     },
     3(reply: TsMRangeRawReply3) {
