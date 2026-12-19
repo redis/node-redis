@@ -58,7 +58,7 @@ export default {
     2(reply: MGetRawReply2, _, typeMapping?: TypeMapping) {
       return resp2MapToValue(reply, ([,, sample]) => {
         return {
-          sample: transformNullableSampleReply[2](sample)
+          sample: transformNullableSampleReply[2](sample, _, typeMapping)
         };
       }, typeMapping);
     },

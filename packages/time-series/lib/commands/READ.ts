@@ -1,5 +1,5 @@
 import { CommandParser } from '@redis/client/dist/lib/client/parser';
-import { RedisArgument, Command, Resp2Reply } from '@redis/client/dist/lib/RESP/types';
+import { RedisArgument, Command, Resp2Reply, TypeMapping } from '@redis/client/dist/lib/RESP/types';
 import { transformTimestampArgument, SamplesRawReply, transformSamplesReply, Timestamp } from './helpers';
 
 /**
@@ -64,8 +64,9 @@ export default {
     }
   },
   transformReply: {
-    2(reply: Resp2Reply<SamplesRawReply>) {
-      return transformSamplesReply[2](reply);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+    2(reply: Resp2Reply<SamplesRawReply>, preserve?: any, typeMapping?: TypeMapping) {
+      return transformSamplesReply[2](reply, preserve, typeMapping);
     },
     3(reply: SamplesRawReply) {
       return transformSamplesReply[3](reply);

@@ -61,7 +61,7 @@ export default {
         return {
           labels: transformed.labels,
           sources: transformed.sources,
-          samples: transformSamplesReply[2](samples)
+          samples: transformSamplesReply[2](samples, _, typeMapping)
         };
       }, typeMapping);
     },

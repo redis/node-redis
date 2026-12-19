@@ -2,7 +2,7 @@ import { CommandParser } from "@redis/client/dist/lib/client/parser";
 import { TsIgnoreOptions } from "./ADD";
 import { ArrayReply, BlobStringReply, DoubleReply, MapReply, NullReply, NumberReply, ReplyUnion, Resp2Reply, RespType, TuplesReply, TypeMapping, UnwrapReply } from "@redis/client/dist/lib/RESP/types";
 import { RESP_TYPES } from "@redis/client";
-import { RedisVariadicArgument } from "@redis/client/dist/lib/commands/generic-transformers";
+import { RedisVariadicArgument, transformDoubleReply } from "@redis/client/dist/lib/commands/generic-transformers";
 
 export function parseIgnoreArgument(parser: CommandParser, ignore?: TsIgnoreOptions) {
   if (ignore !== undefined) {
@@ -148,11 +148,12 @@ export function parseLabelsArgument(parser: CommandParser, labels?: Labels) {
 export type SampleRawReply = TuplesReply<[timestamp: NumberReply, value: DoubleReply]>;
 
 export const transformSampleReply = {
-  2(reply: Resp2Reply<SampleRawReply>) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+  2(reply: Resp2Reply<SampleRawReply>, preserve?: any, typeMapping?: TypeMapping) {
     const [ timestamp, value ] = reply as unknown as UnwrapReply<typeof reply>;
     return {
       timestamp,
-      value: Number(value) // TODO: use double type mapping instead
+      value: transformDoubleReply[2](value as unknown as BlobStringReply, preserve, typeMapping)
     };
   },
   3(reply: SampleRawReply) {
@@ -165,10 +166,11 @@ export const transformSampleReply = {
 };
 
 export const transformNullableSampleReply = {
-  2(reply: Resp2Reply<TuplesReply<[]> | SampleRawReply>) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+  2(reply: Resp2Reply<TuplesReply<[]> | SampleRawReply>, preserve?: any, typeMapping?: TypeMapping) {
     if ((reply as unknown as UnwrapReply<typeof reply>).length === 0) return null;
 
-    return transformSampleReply[2](reply as Resp2Reply<SampleRawReply>);
+    return transformSampleReply[2](reply as Resp2Reply<SampleRawReply>, preserve, typeMapping);
   },
   3(reply: TuplesReply<[]> | SampleRawReply) {
     if ((reply as unknown as UnwrapReply<typeof reply>).length === 0) return null;
@@ -180,9 +182,10 @@ export const transformNullableSampleReply = {
 export type SamplesRawReply = ArrayReply<SampleRawReply>;
 
 export const transformSamplesReply = {
-  2(reply: Resp2Reply<SamplesRawReply>) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+  2(reply: Resp2Reply<SamplesRawReply>, preserve?: any, typeMapping?: TypeMapping) {
     return (reply as unknown as UnwrapReply<typeof reply>)
-      .map(sample => transformSampleReply[2](sample));
+      .map(sample => transformSampleReply[2](sample, preserve, typeMapping));
   },
   3(reply: SamplesRawReply) {
     return (reply as unknown as UnwrapReply<typeof reply>)
@@ -196,11 +199,12 @@ export type MultiAggregationSampleRawReply = TuplesReply<[
 ]>;
 
 export const transformMultiAggregationSampleReply = {
-  2(reply: Resp2Reply<MultiAggregationSampleRawReply>) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+  2(reply: Resp2Reply<MultiAggregationSampleRawReply>, preserve?: any, typeMapping?: TypeMapping) {
     const [ timestamp, ...values ] = reply as unknown as UnwrapReply<typeof reply>;
     return {
       timestamp,
-      values: values.map(value => Number(value))
+      values: values.map(value => transformDoubleReply[2](value as unknown as BlobStringReply, preserve, typeMapping))
     };
   },
   3(reply: MultiAggregationSampleRawReply) {
@@ -215,9 +219,10 @@ export const transformMultiAggregationSampleReply = {
 export type MultiAggregationSamplesRawReply = ArrayReply<MultiAggregationSampleRawReply>;
 
 export const transformMultiAggregationSamplesReply = {
-  2(reply: Resp2Reply<MultiAggregationSamplesRawReply>) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+  2(reply: Resp2Reply<MultiAggregationSamplesRawReply>, preserve?: any, typeMapping?: TypeMapping) {
     return (reply as unknown as UnwrapReply<typeof reply>)
-      .map(sample => transformMultiAggregationSampleReply[2](sample));
+      .map(sample => transformMultiAggregationSampleReply[2](sample, preserve, typeMapping));
   },
   3(reply: MultiAggregationSamplesRawReply) {
     return (reply as unknown as UnwrapReply<typeof reply>)
@@ -238,13 +243,14 @@ export type PivotSampleRawReply = TuplesReply<[
 export type PivotSamplesRawReply = ArrayReply<PivotSampleRawReply>;
 
 export const transformPivotSamplesReply = {
-  2(reply: Resp2Reply<PivotSamplesRawReply>) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+  2(reply: Resp2Reply<PivotSamplesRawReply>, preserve?: any, typeMapping?: TypeMapping) {
     return (reply as unknown as UnwrapReply<typeof reply>).map(sample => {
       const [ timestamp, values ] = sample as unknown as UnwrapReply<typeof sample>;
       const unwrappedValues = values as unknown as UnwrapReply<typeof values>;
       return {
         timestamp,
-        values: unwrappedValues.map(value => Number(value))
+        values: unwrappedValues.map(value => transformDoubleReply[2](value as unknown as BlobStringReply, preserve, typeMapping))
       };
     });
   },

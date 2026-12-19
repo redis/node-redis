@@ -2,7 +2,7 @@ import { CommandParser } from '@redis/client/dist/lib/client/parser';
 import { RedisArgument, Command } from '@redis/client/dist/lib/RESP/types';
 import { Timestamp, transformTimestampArgument, TsRangeCommonOptions, parseRangeCommonArguments, SamplesRawReply, transformSamplesReply } from './helpers';
 import { TimeSeriesAggregationType } from './CREATERULE';
-import { Resp2Reply } from '@redis/client/dist/lib/RESP/types';
+import { Resp2Reply, TypeMapping } from '@redis/client/dist/lib/RESP/types';
 
 export const TIME_SERIES_BUCKET_TIMESTAMP = {
   LOW: '-',
@@ -89,8 +89,9 @@ export default {
     transformRangeArguments(...args);
   },
   transformReply: {
-    2(reply: Resp2Reply<SamplesRawReply>) {
-      return transformSamplesReply[2](reply);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+    2(reply: Resp2Reply<SamplesRawReply>, preserve?: any, typeMapping?: TypeMapping) {
+      return transformSamplesReply[2](reply, preserve, typeMapping);
     },
     3(reply: SamplesRawReply) {
       return transformSamplesReply[3](reply);
