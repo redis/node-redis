@@ -1,6 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { RedisArgument, Command } from '../RESP/types';
-import { SortedSetMember, transformDoubleArgument, transformDoubleReply } from './generic-transformers';
+import { RedisArgument, NumberReply, Command } from '../RESP/types';
+import { SortedSetMember, transformDoubleArgument } from './generic-transformers';
 
 /**
  * Options for the ZADD command
@@ -62,7 +62,7 @@ export default {
 
     pushMembers(parser, members);
   },
-  transformReply: transformDoubleReply
+  transformReply: undefined as unknown as () => NumberReply
 } as const satisfies Command;
 
 /**
