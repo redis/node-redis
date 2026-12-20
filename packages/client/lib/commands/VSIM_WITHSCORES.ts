@@ -7,7 +7,7 @@ import {
   TypeMapping,
   UnwrapReply
 } from '../RESP/types';
-import { transformDoubleReply } from './generic-transformers';
+import { transformDoubleReply, transformTuplesReply } from './generic-transformers';
 import VSIM from './VSIM';
 
 export default {
@@ -18,14 +18,16 @@ export default {
     parser.push('WITHSCORES');
   },
   transformReply: {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
-    2: (reply: ArrayReply<BlobStringReply>, preserve?: any, typeMapping?: TypeMapping) => {
-      const inferred = reply as unknown as UnwrapReply<typeof reply>;
-      const members: Record<string, DoubleReply> = {};
-      for (let i = 0; i < inferred.length; i += 2) {
-        members[inferred[i].toString()] = transformDoubleReply[2](inferred[i + 1], preserve, typeMapping);
-      }
-      return members;
+    2: (reply: UnwrapReply<ArrayReply<BlobStringReply>>, preserve?: unknown, typeMapping?: TypeMapping) => {
+      const tuples = reply.map((value, i) =>
+        i % 2 === 0 ? value : transformDoubleReply[2](value, preserve, typeMapping)
+      );
+
+      return transformTuplesReply(
+        tuples as unknown as ArrayReply<BlobStringReply | DoubleReply>,
+        preserve,
+        typeMapping
+      ) as MapReply<BlobStringReply, DoubleReply>;
     },
     3: undefined as unknown as () => MapReply<BlobStringReply, DoubleReply>
   }

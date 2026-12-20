@@ -24,6 +24,27 @@ describe('VSIM WITHSCORES', () => {
     );
   });
 
+  it('returns a Map with numeric scores on RESP2 when requested', () => {
+    assert.deepEqual(
+      VSIM_WITHSCORES.transformReply[2](['first', '1', 'second', '0.75'], undefined, {
+        [RESP_TYPES.MAP]: Map
+      }),
+      new Map([['first', 1], ['second', 0.75]])
+    );
+  });
+
+  it('preserves buffer members and string scores in a flat RESP2 array', () => {
+    const member = Buffer.from('first');
+    assert.deepEqual(
+      VSIM_WITHSCORES.transformReply[2]([member, Buffer.from('0.75')], undefined, {
+        [RESP_TYPES.MAP]: Array,
+        [RESP_TYPES.BLOB_STRING]: Buffer,
+        [RESP_TYPES.DOUBLE]: String
+      }),
+      [member, '0.75']
+    );
+  });
+
   testUtils.testAll(
     'vSimWithScores',
     async client => {
