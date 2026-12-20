@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { ArrayReply, TuplesToMapReply, BlobStringReply, NumberReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { RESP_TYPES } from '../RESP/decoder';
+import { ArrayReply, TuplesToMapReply, BlobStringReply, NumberReply, Command, TypeMapping } from '../RESP/types';
 
 export type ModuleListReply = ArrayReply<TuplesToMapReply<[
   [BlobStringReply<'name'>, BlobStringReply],
@@ -45,13 +46,22 @@ export function transformModuleListReply(reply: Array<unknown>) {
   return reply.map(moduleReply => transformModuleReply(moduleReply));
 }
 
+function transformReply(reply: Array<unknown>, _preserve?: unknown, typeMapping?: TypeMapping) {
+  const mapType = typeMapping?.[RESP_TYPES.MAP];
+  // RESP2 sends flat pairs. The RESP3 decoder already applies the requested mapping.
+  if (mapType === Map) {
+    return reply.map(entry => entry instanceof Map ? entry : new Map(moduleEntries(entry))) as unknown as ModuleListReply;
+  }
+  return (mapType === Array ? reply : transformModuleListReply(reply)) as unknown as ModuleListReply;
+}
+
 export default {
   IS_READ_ONLY: true,
   parseCommand(parser: CommandParser) {
     parser.push('MODULE', 'LIST');
   },
   transformReply: {
-    2: transformModuleListReply as unknown as (reply: UnwrapReply<Resp2Reply<ModuleListReply>>) => ModuleListReply,
-    3: transformModuleListReply as unknown as () => ModuleListReply
+    2: transformReply,
+    3: transformReply
   }
 } as const satisfies Command;
