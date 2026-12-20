@@ -318,15 +318,22 @@ await client.set("key", "new-value", { condition: "IFDEQ", matchValue: hash });
 
 ### Disconnecting
 
-The `QUIT` command has been deprecated in Redis 7.2 and should now also be considered deprecated in Node-Redis. Instead
-of sending a `QUIT` command to the server, the client can simply close the network connection.
-
-`client.QUIT/quit()` is replaced by `client.close()`. and, to avoid confusion, `client.disconnect()` has been renamed to
-`client.destroy()`.
+Reuse a connected client across commands. During normal shutdown, use `await client.close()` to stop accepting new
+commands and wait for pending commands before closing the connection.
 
 ```typescript
-client.destroy();
+await client.close();
 ```
+
+Use `client.destroy()` to close immediately and reject pending command promises without waiting for replies.
+A command that was already sent may still execute on the server.
+
+Redis 7.2 deprecated the `QUIT` command. `client.close()` replaces `client.QUIT()` and `client.quit()` without sending
+`QUIT` to the server, and `client.destroy()` replaces `client.disconnect()`.
+
+If the connection drops unexpectedly while your application is still running, see the
+[reconnect strategy](./docs/client-configuration.md#reconnect-strategy).
+
 ### Client Side Caching
 
 [Client Side Caching](https://redis.io/docs/manual/client-side-caching/) keeps command replies in a local cache. The Redis server notifies the client when cached replies are no longer valid. Requires RESP3.
