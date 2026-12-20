@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import testUtils, { GLOBAL } from '../test-utils';
 import MODULE_LIST from './MODULE_LIST';
 import { parseArgs } from './generic-transformers';
+import { RESP_TYPES } from '../RESP/decoder';
 
 describe('MODULE LIST', () => {
   it('transformArguments', () => {
@@ -9,6 +10,31 @@ describe('MODULE LIST', () => {
       parseArgs(MODULE_LIST),
       ['MODULE', 'LIST']
     );
+  });
+
+  describe('transformReply', () => {
+    const fields = ['name', 'search', 'ver', 81200, 'args', ['a', 'b']];
+    const moduleMap = new Map<string, unknown>([
+      ['name', 'search'], ['ver', 81200], ['args', ['a', 'b']]
+    ]);
+
+    it('honors the MAP typeMapping for flat RESP2 module entries', () => {
+      assert.deepEqual(MODULE_LIST.transformReply[2]([fields], undefined, {
+        [RESP_TYPES.MAP]: Map
+      }), [moduleMap]);
+      assert.deepEqual(MODULE_LIST.transformReply[2]([fields], undefined, {
+        [RESP_TYPES.MAP]: Array
+      }), [fields]);
+    });
+
+    it('keeps the mapped entries returned by the RESP3 decoder', () => {
+      assert.deepEqual(MODULE_LIST.transformReply[3]([moduleMap], undefined, {
+        [RESP_TYPES.MAP]: Map
+      }), [moduleMap]);
+      assert.deepEqual(MODULE_LIST.transformReply[3]([fields], undefined, {
+        [RESP_TYPES.MAP]: Array
+      }), [fields]);
+    });
   });
 
   testUtils.testWithClient('client.moduleList', async client => {
