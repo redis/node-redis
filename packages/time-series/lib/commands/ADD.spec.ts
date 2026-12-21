@@ -80,7 +80,7 @@ describe('TS.ADD', () => {
           LABELS: { label: 'value' },
           IGNORE: { maxTimeDiff: 1, maxValDiff: 1}
         }),
-        ['TS.ADD', 'key', '*', '1', 'RETENTION', '1', 'ENCODING', 'UNCOMPRESSED', 'CHUNK_SIZE', '1', 'ON_DUPLICATE', 'BLOCK', 'LABELS', 'label', 'value', 'IGNORE', '1', '1']
+        ['TS.ADD', 'key', '*', '1', 'RETENTION', '1', 'ENCODING', 'UNCOMPRESSED', 'CHUNK_SIZE', '1', 'ON_DUPLICATE', 'BLOCK', 'IGNORE', '1', '1', 'LABELS', 'label', 'value']
       );
     });
 

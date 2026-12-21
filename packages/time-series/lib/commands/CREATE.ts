@@ -35,9 +35,9 @@ export default {
 
     parseDuplicatePolicy(parser, options?.DUPLICATE_POLICY);
 
-    parseLabelsArgument(parser, options?.LABELS);
-
     parseIgnoreArgument(parser, options?.IGNORE);
+
+    parseLabelsArgument(parser, options?.LABELS);
   },
   transformReply: undefined as unknown as () => SimpleStringReply<'OK'>
 } as const satisfies Command;

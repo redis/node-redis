@@ -79,7 +79,7 @@ describe('TS.DECRBY', () => {
           LABELS: { label: 'value' },
           IGNORE: { maxTimeDiff: 1, maxValDiff: 1 }
         }),
-        ['TS.DECRBY', 'key', '1', 'TIMESTAMP', '*', 'RETENTION', '1', 'UNCOMPRESSED', 'CHUNK_SIZE', '2', 'LABELS', 'label', 'value', 'IGNORE', '1', '1']
+        ['TS.DECRBY', 'key', '1', 'TIMESTAMP', '*', 'RETENTION', '1', 'UNCOMPRESSED', 'CHUNK_SIZE', '2', 'IGNORE', '1', '1', 'LABELS', 'label', 'value']
       );
     });
   });
