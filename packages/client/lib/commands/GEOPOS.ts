@@ -1,6 +1,9 @@
 import { CommandParser } from '../client/parser';
-import { RedisArgument, ArrayReply, TuplesReply, BlobStringReply, NullReply, UnwrapReply, Command } from '../RESP/types';
+import { RedisArgument, ArrayReply, TuplesReply, BlobStringReply, DoubleReply, NullReply, UnwrapReply, Command, TypeMapping } from '../RESP/types';
 import { RedisVariadicArgument } from './generic-transformers';
+import { parseGeoDouble } from './GEOSEARCH_WITH';
+
+type CoordinateReply = BlobStringReply | DoubleReply;
 
 export default {
   parseCommand(parser: CommandParser, key: RedisArgument, member: RedisVariadicArgument) {
@@ -8,12 +11,16 @@ export default {
     parser.pushKey(key);
     parser.pushVariadic(member);
   },
-  transformReply(reply: UnwrapReply<ArrayReply<TuplesReply<[BlobStringReply, BlobStringReply]> | NullReply>>) {
+  transformReply(
+    reply: UnwrapReply<ArrayReply<TuplesReply<[CoordinateReply, CoordinateReply]> | NullReply>>,
+    _preserve?: unknown,
+    typeMapping?: TypeMapping
+  ) {
     return reply.map(item => {
       const unwrapped = item as unknown as UnwrapReply<typeof item>;
       return unwrapped === null ? null : {
-        longitude: unwrapped[0],
-        latitude: unwrapped[1]
+        longitude: parseGeoDouble(unwrapped[0], typeMapping),
+        latitude: parseGeoDouble(unwrapped[1], typeMapping)
       };
     });
   }
