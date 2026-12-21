@@ -49,9 +49,9 @@ export default {
       parser.push('ON_DUPLICATE', options.ON_DUPLICATE);
     }
 
-    parseLabelsArgument(parser, options?.LABELS);
-
     parseIgnoreArgument(parser, options?.IGNORE);
+
+    parseLabelsArgument(parser, options?.LABELS);
   },
   transformReply: undefined as unknown as () => NumberReply
 } as const satisfies Command;

@@ -89,7 +89,7 @@ describe('TS.INCRBY', () => {
           IGNORE: { maxTimeDiff: 1, maxValDiff: 1 }
         }),
         ['TS.INCRBY', 'key', '1', 'TIMESTAMP', '*', 'RETENTION', '1', 'UNCOMPRESSED',
-          'CHUNK_SIZE', '1', 'LABELS', 'label', 'value', 'IGNORE', '1', '1']
+          'CHUNK_SIZE', '1', 'IGNORE', '1', '1', 'LABELS', 'label', 'value']
       );
     });
   });

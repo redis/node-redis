@@ -70,7 +70,7 @@ describe('TS.ALTER', () => {
           LABELS: { label: 'value' },
           IGNORE: { maxTimeDiff: 1, maxValDiff: 1}
         }),
-        ['TS.ALTER', 'key', 'RETENTION', '1', 'CHUNK_SIZE', '1', 'DUPLICATE_POLICY', 'BLOCK', 'LABELS', 'label', 'value', 'IGNORE', '1', '1']
+        ['TS.ALTER', 'key', 'RETENTION', '1', 'CHUNK_SIZE', '1', 'DUPLICATE_POLICY', 'BLOCK', 'IGNORE', '1', '1', 'LABELS', 'label', 'value']
       );
     });
   });

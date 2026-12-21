@@ -80,7 +80,7 @@ describe('TS.CREATE', () => {
           LABELS: { label: 'value' },
           IGNORE: { maxTimeDiff: 1, maxValDiff: 1}
         }),
-        ['TS.CREATE', 'key', 'RETENTION', '1', 'ENCODING', 'UNCOMPRESSED', 'CHUNK_SIZE', '1', 'DUPLICATE_POLICY', 'BLOCK', 'LABELS', 'label', 'value', 'IGNORE', '1', '1']
+        ['TS.CREATE', 'key', 'RETENTION', '1', 'ENCODING', 'UNCOMPRESSED', 'CHUNK_SIZE', '1', 'DUPLICATE_POLICY', 'BLOCK', 'IGNORE', '1', '1', 'LABELS', 'label', 'value']
       );
     });
   });
@@ -90,5 +90,17 @@ describe('TS.CREATE', () => {
       await client.ts.create('key'),
       'OK'
     );
+  }, GLOBAL.SERVERS.OPEN);
+
+  testUtils.testWithClient('client.ts.create with IGNORE and LABELS', async client => {
+    await client.ts.create('key', {
+      LABELS: { label: 'value' },
+      IGNORE: { maxTimeDiff: 10, maxValDiff: 1 }
+    });
+
+    const { labels, ignoreMaxTimeDiff, ignoreMaxValDiff } = await client.ts.info('key');
+    assert.deepEqual(labels, [{ name: 'label', value: 'value' }]);
+    assert.equal(ignoreMaxTimeDiff, 10);
+    assert.equal(ignoreMaxValDiff, 1);
   }, GLOBAL.SERVERS.OPEN);
 });

@@ -40,9 +40,9 @@ export function parseIncrByArguments(
 
   parseChunkSizeArgument(parser, options?.CHUNK_SIZE);
 
-  parseLabelsArgument(parser, options?.LABELS);
-
   parseIgnoreArgument(parser, options?.IGNORE);
+
+  parseLabelsArgument(parser, options?.LABELS);
 }
 
 export default {
