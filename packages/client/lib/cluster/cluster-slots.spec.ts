@@ -4,6 +4,7 @@ import * as net from 'node:net';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { RedisClusterClientOptions } from './index';
+import calculateSlot from '../utils/calculate-slot';
 import RedisClusterSlots, { groupCommandsByDestination, splitInFlightChainTail } from './cluster-slots';
 import type { MasterNode, Shard, ShardNode } from './cluster-slots';
 import type { CommandToWrite } from '../client/commands-queue';
@@ -1704,6 +1705,143 @@ describe('RedisClusterSlots', () => {
         await serverA.close();
         await serverB.close();
       }
+    });
+  });
+
+  describe('slot without an owner', () => {
+    const KEY = 'hello';
+    const SLOT = calculateSlot(KEY);
+    type TestSlots = RedisClusterSlots<Record<string, never>, Record<string, never>, Record<string, never>, 2, Record<string, never>>;
+
+    function node(port: number) {
+      return `*3\r\n$9\r\n127.0.0.1\r\n:${port}\r\n$5\r\nnode1\r\n`;
+    }
+
+    // The slot of KEY is missing from the first topology and owned in the second one.
+    function createMockServer(getTopology: () => 'gap' | 'full', getPort: () => number) {
+      const sockets = new Set<net.Socket>();
+      const server = net.createServer(socket => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+        socket.on('data', chunk => {
+          if (!/CLUSTER\r\n\$5\r\nSLOTS/i.test(chunk.toString('utf8'))) {
+            socket.write('+OK\r\n');
+            return;
+          }
+
+          const port = getPort();
+          socket.write(getTopology() === 'gap' ?
+            `*2\r\n*3\r\n:0\r\n:${SLOT - 1}\r\n${node(port)}*3\r\n:${SLOT + 1}\r\n:16383\r\n${node(port)}` :
+            `*1\r\n*3\r\n:0\r\n:16383\r\n${node(port)}`);
+        });
+      });
+
+      return {
+        listen: () => new Promise<number>((resolve, reject) => {
+          server.on('error', reject);
+          server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port));
+        }),
+        close: () => new Promise<void>(resolve => {
+          for (const s of sockets) s.destroy();
+          server.close(() => resolve());
+        })
+      };
+    }
+
+    async function setup(topology: { current: 'gap' | 'full' }) {
+      let port = 0;
+      const server = createMockServer(() => topology.current, () => port);
+      port = await server.listen();
+
+      const slots = new RedisClusterSlots({
+        rootNodes: [{ socket: { host: '127.0.0.1', port } }],
+        defaults: {
+          socket: { reconnectStrategy: false, connectTimeout: 500 },
+          disableClientInfo: true
+        },
+        minimizeConnections: true,
+        RESP: 2 as const
+      }, () => true, 'test-slot-gap');
+
+      await slots.connect();
+      return { slots, server };
+    }
+
+    const routes = {
+      'getClientAndSlotNumber (write)': (slots: TestSlots) =>
+        slots.getClientAndSlotNumber(KEY, false),
+      'getClientAndSlotNumber (read)': (slots: TestSlots) =>
+        slots.getClientAndSlotNumber(KEY, true),
+      'getClientForKey (write)': (slots: TestSlots) =>
+        slots.getClientForKey(KEY, false),
+      'getClientForKey (read)': (slots: TestSlots) =>
+        slots.getClientForKey(KEY, true),
+      'getShardedPubSubClient': (slots: TestSlots) =>
+        slots.getShardedPubSubClient(KEY)
+    };
+
+    for (const [name, route] of Object.entries(routes)) {
+      describe(name, () => {
+        it('reads the topology again and routes the slot once it has an owner', async function () {
+          this.timeout(5000);
+
+          const topology = { current: 'gap' as 'gap' | 'full' };
+          const { slots, server } = await setup(topology);
+          try {
+            assert.equal(slots.slots[SLOT], undefined);
+
+            topology.current = 'full';
+            await assert.doesNotReject(route(slots));
+            assert.ok(slots.slots[SLOT]);
+          } finally {
+            await slots.destroy();
+            await server.close();
+          }
+        });
+
+        it('fails with an error that names the slot while it has no owner', async function () {
+          this.timeout(5000);
+
+          const topology = { current: 'gap' as 'gap' | 'full' };
+          const { slots, server } = await setup(topology);
+          try {
+            await assert.rejects(route(slots), new Error(`Slot ${SLOT} has no owner in the cluster topology`));
+          } finally {
+            await slots.destroy();
+            await server.close();
+          }
+        });
+      });
+    }
+
+    describe('without an owner and nothing to look up', () => {
+      it('executeShardedUnsubscribeCommand has no subscription to remove', async function () {
+        this.timeout(5000);
+
+        const { slots, server } = await setup({ current: 'gap' });
+        try {
+          let called = false;
+          await assert.doesNotReject(slots.executeShardedUnsubscribeCommand(KEY, async () => {
+            called = true;
+          }));
+          assert.equal(called, false);
+        } finally {
+          await slots.destroy();
+          await server.close();
+        }
+      });
+
+      it('getSlotRandomNode throws an error that names the slot', async function () {
+        this.timeout(5000);
+
+        const { slots, server } = await setup({ current: 'gap' });
+        try {
+          assert.throws(() => slots.getSlotRandomNode(SLOT), new Error(`Slot ${SLOT} has no owner in the cluster topology`));
+        } finally {
+          await slots.destroy();
+          await server.close();
+        }
+      });
     });
   });
 });

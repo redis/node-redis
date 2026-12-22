@@ -1489,6 +1489,10 @@ export default class RedisClusterSlots<
     }
 
     const slotNumber = calculateSlot(firstKey);
+    if (!this.slots[slotNumber]) {
+      await this.#ensureSlotHasOwner(slotNumber);
+    }
+
     if (!isReadonly) {
       return {
         client: await this.nodeClient(this.slots[slotNumber].master),
@@ -1509,11 +1513,27 @@ export default class RedisClusterSlots<
     this.#assertReady();
 
     const slotNumber = calculateSlot(key);
+    if (!this.slots[slotNumber]) {
+      return this.#ensureSlotHasOwner(slotNumber).then(() => this.getClientForKey(key, isReadonly));
+    }
+
     if (isReadonly) {
       return this.nodeClient(this.getSlotRandomNode(slotNumber));
     }
 
     return this.nodeClient(this.slots[slotNumber].master);
+  }
+
+  /**
+   * A slot without an owner when the topology was read has no entry in `slots`.
+   * Read the topology again, so a slot that has an owner by now works, and fail
+   * with an error that names the slot when it still has none.
+   */
+  async #ensureSlotHasOwner(slotNumber: number) {
+    await this.rediscover();
+    if (!this.slots[slotNumber]) {
+      throw new Error(`Slot ${slotNumber} has no owner in the cluster topology`);
+    }
   }
 
   *#iterateAllNodes() {
@@ -1573,6 +1593,10 @@ export default class RedisClusterSlots<
 
   getSlotRandomNode(slotNumber: number) {
     const slot = this.slots[slotNumber];
+    if (!slot) {
+      throw new Error(`Slot ${slotNumber} has no owner in the cluster topology`);
+    }
+
     if (!slot.replicas?.length) {
       return slot.master;
     }
@@ -1851,6 +1875,11 @@ export default class RedisClusterSlots<
   getShardedPubSubClient(channel: string, bounded = true): Promise<RedisClientType<M, F, S, RESP, TYPE_MAPPING>> {
     this.#assertReady();
 
+    const slotNumber = calculateSlot(channel);
+    if (!this.slots[slotNumber]) {
+      return this.#ensureSlotHasOwner(slotNumber).then(() => this.#shardedPubSubClient(channel, bounded));
+    }
+
     return this.#shardedPubSubClient(channel, bounded);
   }
 
@@ -1932,8 +1961,9 @@ export default class RedisClusterSlots<
     channel: string,
     unsubscribe: (client: RedisClientType<M, F, S, RESP, TYPE_MAPPING>) => Promise<void>
   ) {
-    const { master } = this.slots[calculateSlot(channel)];
-    if (!master.pubSub) return;
+    // A slot without an owner has no subscription to remove.
+    const master = this.slots[calculateSlot(channel)]?.master;
+    if (!master?.pubSub) return;
 
     // bounded like getShardedPubSubClient(): once ssubscribe has timed out on
     // an unreachable master, `master.pubSub` is already seated, so waiting on
