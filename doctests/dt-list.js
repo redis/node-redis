@@ -246,7 +246,7 @@ const res38 = await client.type('new_bikes');
 console.log(res38);  // 'string'
 
 try {
-  const res39 = await client.lPush('new_bikes', 'bike:2', 'bike:3');
+  const res39 = await client.lPush('new_bikes', ['bike:2', 'bike:3']);
   // redis.exceptions.ResponseError:
   // [SimpleError: WRONGTYPE Operation against a key holding the wrong kind of value]
 }
