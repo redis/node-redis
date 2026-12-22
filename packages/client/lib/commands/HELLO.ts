@@ -1,6 +1,8 @@
 import { CommandParser } from '../client/parser';
-import { RedisArgument, RespVersions, TuplesToMapReply, BlobStringReply, NumberReply, ArrayReply, UnwrapReply, Resp2Reply, Command } from '../RESP/types';
+import { RedisArgument, RespVersions, TuplesToMapReply, BlobStringReply, NumberReply, ArrayReply, UnwrapReply, Resp2Reply, Command, TypeMapping } from '../RESP/types';
+import { RESP_TYPES } from '../RESP/decoder';
 import { transformModuleListReply } from './MODULE_LIST';
+import { transformTuplesReply } from './generic-transformers';
 
 export interface HelloOptions {
   protover?: RespVersions;
@@ -49,7 +51,31 @@ export default {
     }
   },
   transformReply: {
-    2: (reply: UnwrapReply<Resp2Reply<HelloReply>>) => {
+    2: (
+      reply: UnwrapReply<Resp2Reply<HelloReply>>,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+      preserve?: any,
+      typeMapping?: TypeMapping
+    ) => {
+      switch (typeMapping?.[RESP_TYPES.MAP]) {
+        case Array:
+          return reply as unknown as HelloReply;
+
+        case Map: {
+          // As RESP3 decodes it: the reply and each module as a Map
+          const fields = transformTuplesReply(
+            reply as unknown as ArrayReply<BlobStringReply>,
+            preserve,
+            typeMapping
+          ) as unknown as Map<string, unknown>;
+          const modules = fields.get('modules');
+          if (Array.isArray(modules)) {
+            fields.set('modules', modules.map(module => transformTuplesReply(module, preserve, typeMapping)));
+          }
+          return fields as unknown as HelloReply;
+        }
+      }
+
       // Read the fields by name: Sentinel leaves out the role pair, so positions differ.
       const fields = new Map<string, unknown>();
       for (let i = 0; i < reply.length; i += 2) {
