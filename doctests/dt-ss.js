@@ -142,7 +142,7 @@ console.log(res16);  // >>> 1
 const res17 = await client.zAdd('racer_scores', { score: 100, value: 'Henshaw' });
 console.log(res17);  // >>> 1
 
-const res18 = await client.zAdd('racer_scores', { score: 150, value: 'Henshaw' }, { nx: true });
+const res18 = await client.zAdd('racer_scores', { score: 150, value: 'Henshaw' });
 console.log(res18);  // >>> 0
 
 const res19 = await client.zIncrBy('racer_scores', 50, 'Wood');

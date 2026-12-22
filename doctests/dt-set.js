@@ -34,8 +34,8 @@ assert.equal(res4, 2)
 // HIDE_START
 await client.del('bikes:racing:france')
 await client.del('bikes:racing:usa')
-await client.sAdd('bikes:racing:france', 'bike:1', 'bike:2', 'bike:3')
-await client.sAdd('bikes:racing:usa', 'bike:1', 'bike:4')
+await client.sAdd('bikes:racing:france', ['bike:1', 'bike:2', 'bike:3'])
+await client.sAdd('bikes:racing:usa', ['bike:1', 'bike:4'])
 // HIDE_END
 const res5 = await client.sIsMember('bikes:racing:usa', 'bike:1')
 console.log(res5)  // >>> 1
@@ -53,10 +53,10 @@ assert.equal(res6, 0)
 // HIDE_START
 await client.del('bikes:racing:france')
 await client.del('bikes:racing:usa')
-await client.sAdd('bikes:racing:france', 'bike:1', 'bike:2', 'bike:3')
-await client.sAdd('bikes:racing:usa', 'bike:1', 'bike:4')
+await client.sAdd('bikes:racing:france', ['bike:1', 'bike:2', 'bike:3'])
+await client.sAdd('bikes:racing:usa', ['bike:1', 'bike:4'])
 // HIDE_END
-const res7 = await client.sInter('bikes:racing:france', 'bikes:racing:usa')
+const res7 = await client.sInter(['bikes:racing:france', 'bikes:racing:usa'])
 console.log(res7)  // >>> {'bike:1'}
 // STEP_END
 

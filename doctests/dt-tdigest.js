@@ -12,7 +12,7 @@ await client.flushDb();
 // REMOVE_END
 
 // STEP_START tdig_start
-const res1 = await client.tDigest.create('bikes:sales', 100);
+const res1 = await client.tDigest.create('bikes:sales', { COMPRESSION: 100 });
 console.log(res1);  // >>> OK
 
 const res2 = await client.tDigest.add('bikes:sales', [21]);
