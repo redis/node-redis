@@ -1,7 +1,7 @@
 import { CommandParser } from '@redis/client/dist/lib/client/parser';
 import { RedisArgument, Command } from '@redis/client/dist/lib/RESP/types';
 import { RedisVariadicArgument } from '@redis/client/dist/lib/commands/generic-transformers';
-import { transformBooleanArrayReply } from '@redis/client/dist/lib/commands/generic-transformers';
+import { transformAddItemsReply } from './helpers';
 
 export interface BfInsertOptions {
   CAPACITY?: number;
@@ -44,5 +44,5 @@ export default {
     parser.push('ITEMS');
     parser.pushVariadic(items);
   },
-  transformReply: transformBooleanArrayReply
+  transformReply: transformAddItemsReply
 } as const satisfies Command;
