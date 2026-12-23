@@ -21,6 +21,15 @@ describe('BF.RESERVE', () => {
       );
     });
 
+    it('with EXPANSION 0', () => {
+      assert.deepEqual(
+        parseArgs(RESERVE, 'key', 0.01, 100, {
+          EXPANSION: 0
+        }),
+        ['BF.RESERVE', 'key', '0.01', '100', 'EXPANSION', '0']
+      );
+    });
+
     it('with NONSCALING', () => {
       assert.deepEqual(
         parseArgs(RESERVE, 'key', 0.01, 100, {

@@ -18,7 +18,7 @@ export default {
     parser.pushKey(key);
     parser.push(errorRate.toString(), capacity.toString());
 
-    if (options?.EXPANSION) {
+    if (options?.EXPANSION !== undefined) {
         parser.push('EXPANSION', options.EXPANSION.toString());
     }
 
