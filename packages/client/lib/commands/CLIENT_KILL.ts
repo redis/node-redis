@@ -65,7 +65,8 @@ export default {
 
 function pushFilter(parser: CommandParser, filter: ClientKillFilter): void {
   if (filter === CLIENT_KILL_FILTERS.SKIP_ME) {
-    parser.push('SKIPME');
+    // Redis requires a value after SKIPME
+    parser.push('SKIPME', 'yes');
     return;
   }
 
