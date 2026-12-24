@@ -148,6 +148,8 @@ Only eligible commands can be cached. Writes, scripts, and commands whose replie
 
 Replies are cached only with the client's default [type mapping](./command-options.md#type-mapping). A call made with a different type mapping, for example through `withTypeMapping()` or `withCommandOptions({ typeMapping })`, bypasses the cache, even with `cache: true`, and no warning is logged. To cache replies with a custom type mapping, set it on the client with `createClient({ commandOptions: { typeMapping } })`.
 
+A `json.get()` or `json.mGet()` call with a `reviver` bypasses the cache in the same way.
+
 ## Managed Commands
 
 The client manages `CLIENT TRACKING` and `CLIENT CACHING` itself. When client side caching is enabled, sending them (including inside `multi()` and pipelines) rejects with `ClientSideCacheCommandError`:
