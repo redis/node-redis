@@ -26,4 +26,20 @@ describe('JSON.MGET', () => {
     assert(typeof res[1] === 'object' && res[1] !== null && 'birthday' in res[1] && res[1].birthday instanceof Date && res[1].birthday.getTime() === new Date('1996-07-23').getTime());
 
   }, GLOBAL.SERVERS.OPEN);
+
+  testUtils.testWithClient('client.json.mGet with reviver and client-side caching', async client => {
+    const birthday = '1998-02-12T00:00:00.000Z',
+      reviver = (key: string, value: unknown) => key === 'birthday' ? new Date(value as string) : value;
+
+    await client.json.set('noderedis:users:1', '$', { birthday });
+    assert.deepEqual(await client.json.mGet(['noderedis:users:1'], '.'), [{ birthday }]);
+    assert.deepEqual(await client.json.mGet(['noderedis:users:1'], '.', reviver), [{ birthday: new Date(birthday) }]);
+    assert.deepEqual(await client.json.mGet(['noderedis:users:1'], '.'), [{ birthday }]);
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: {
+      ...GLOBAL.SERVERS.OPEN.clientOptions,
+      clientSideCache: {}
+    }
+  });
 });

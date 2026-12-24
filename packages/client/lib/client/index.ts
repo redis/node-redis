@@ -1440,8 +1440,11 @@ export default class RedisClient<
 
       // Intent never makes an ineligible command cacheable. An ASK-redirected
       // attempt is never stored: ASKING already occupies the one-shot slot the
-      // CLIENT CACHING flag needs.
+      // CLIENT CACHING flag needs. Neither is a reply transformed by a caller's
+      // function (a JSON `reviver`): the function is not part of the cache key, and
+      // copying the cached reply would drop the classes of the values it returns.
       const store = eligible && defaultTypeMapping && !commandOptions?.askRedirect &&
+        typeof parser.preserve !== 'function' &&
         csc.resolveCacheIntent(mark, parser.commandIdentifier.command, parser.keys);
 
       if (store) {

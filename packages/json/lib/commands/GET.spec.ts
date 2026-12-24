@@ -54,6 +54,45 @@ describe('JSON.GET', () => {
 
   }, GLOBAL.SERVERS.OPEN);
 
+  testUtils.testWithClient('client.json.get with reviver and client-side caching', async client => {
+    const birthday = '1998-02-12T00:00:00.000Z',
+      reviver = (key: string, value: unknown) => key === 'birthday' ? new Date(value as string) : value;
+
+    await client.json.set('plain-first', '$', { birthday });
+    assert.deepEqual(await client.json.get('plain-first'), { birthday });
+    assert.deepEqual(await client.json.get('plain-first', { reviver }), { birthday: new Date(birthday) });
+
+    await client.json.set('revived-first', '$', { birthday });
+    assert.deepEqual(await client.json.get('revived-first', { reviver }), { birthday: new Date(birthday) });
+    assert.deepEqual(await client.json.get('revived-first'), { birthday });
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: {
+      ...GLOBAL.SERVERS.OPEN.clientOptions,
+      clientSideCache: {}
+    }
+  });
+
+  testUtils.testWithClient('client.json.get keeps the class of revived values with client-side caching', async client => {
+    class Money {
+      constructor(readonly cents: number) {}
+    }
+
+    await client.json.set('key', '$', { price: 1999 });
+    assert.deepEqual(
+      await client.json.get('key', {
+        reviver: (key: string, value: unknown) => key === 'price' ? new Money(value as number) : value
+      }),
+      { price: new Money(1999) }
+    );
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: {
+      ...GLOBAL.SERVERS.OPEN.clientOptions,
+      clientSideCache: {}
+    }
+  });
+
   testUtils.testWithClient('client.multi().json.get with reviver', async client => {
     assert.equal(
       (await client.multi().json.get('key',{ reviver: ()=>{ assert.fail() } }).exec())[0],
