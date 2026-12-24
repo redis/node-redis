@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import CLIENT_KILL, { CLIENT_KILL_FILTERS } from './CLIENT_KILL';
 import { parseArgs } from './generic-transformers';
+import testUtils, { GLOBAL } from '../test-utils';
 
 describe('CLIENT KILL', () => {
   describe('transformArguments', () => {
@@ -80,7 +81,7 @@ describe('CLIENT KILL', () => {
       it('undefined', () => {
         assert.deepEqual(
           parseArgs(CLIENT_KILL, CLIENT_KILL_FILTERS.SKIP_ME),
-          ['CLIENT', 'KILL', 'SKIPME']
+          ['CLIENT', 'KILL', 'SKIPME', 'yes']
         );
       });
 
@@ -114,8 +115,21 @@ describe('CLIENT KILL', () => {
           },
           CLIENT_KILL_FILTERS.SKIP_ME
         ]),
-        ['CLIENT', 'KILL', 'TYPE', 'master', 'SKIPME']
+        ['CLIENT', 'KILL', 'TYPE', 'master', 'SKIPME', 'yes']
       );
     });
   });
+
+  testUtils.testWithClient('client.clientKill with SKIP_ME', async client => {
+    assert.equal(
+      await client.clientKill([
+        {
+          filter: CLIENT_KILL_FILTERS.TYPE,
+          type: 'pubsub'
+        },
+        CLIENT_KILL_FILTERS.SKIP_ME
+      ]),
+      0
+    );
+  }, GLOBAL.SERVERS.OPEN);
 });
