@@ -1149,6 +1149,7 @@ export default class RedisClient<
     if (this.#watchEpoch !== undefined) {
       this.#dirtyWatch ??= 'Client reconnected after WATCH';
     }
+    this.#queue.rejectWatchedBatches(new WatchError('Client reconnected after WATCH'));
   }
 
   #initiateSocket(clientId: string): RedisSocket {
@@ -2182,6 +2183,7 @@ export default class RedisClient<
             // Once any part of the batch is written, the queue writes all of it, so the
             // server never stays inside MULTI (`commands-queue.ts:addBatch`).
             rejectInFlight: this._commandOptions?.rejectInFlight,
+            watched: watchEpoch !== undefined,
             // Nothing reached the server, so its WATCH still holds, unless the
             // connection dropped after the batch was admitted. A reconnect keeps the
             // socket object and its epoch until it is ready again, so check readiness.
