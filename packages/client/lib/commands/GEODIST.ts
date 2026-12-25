@@ -1,5 +1,6 @@
 import { CommandParser } from '../client/parser';
-import { RedisArgument, BlobStringReply, NullReply, Command } from '../RESP/types';
+import { RedisArgument, Command } from '../RESP/types';
+import { transformNullableDoubleReply } from './generic-transformers';
 import { GeoUnits } from './GEOSEARCH';
 
 export default {
@@ -17,7 +18,6 @@ export default {
       parser.push(unit);
     }
   },
-  transformReply(reply: BlobStringReply | NullReply) {
-    return reply === null ? null : Number(reply);
-  }
+  // GEODIST returns a bulk string for distances on both RESP2 and RESP3.
+  transformReply: transformNullableDoubleReply[2]
 } as const satisfies Command;
