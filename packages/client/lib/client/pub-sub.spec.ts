@@ -122,6 +122,17 @@ describe('PubSub', () => {
     assert.equal(pubSub.isActive, false);
   });
 
+  it('unsubscribe from an empty list sends no command', () => {
+    const pubSub = new PubSub(CLIENT_ID);
+
+    const subscribe = pubSub.subscribe(TYPE, CHANNEL, LISTENER);
+    assert.ok(subscribe);
+    subscribe.resolve();
+
+    assert.equal(pubSub.unsubscribe(TYPE, []), undefined);
+    assert.equal(pubSub.isActive, true);
+  });
+
   describe('unsubscribe from channel', () => {
     it('when not subscribed', () => {
       const pubSub = new PubSub(CLIENT_ID),
