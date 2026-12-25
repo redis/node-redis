@@ -312,6 +312,9 @@ export class PubSub {
     }
 
     const channelsArray = PubSub.#channelsArray(channels);
+    // without arguments the server would unsubscribe from everything
+    if (channelsArray.length === 0) return;
+
     if (!listener) {
       for (const channel of channelsArray) {
         const sets = listeners.get(channel);
