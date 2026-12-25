@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { RESP_TYPES } from '../RESP/decoder';
 import testUtils, { GLOBAL } from '../test-utils';
 import GEODIST from './GEODIST';
 import { parseArgs } from './generic-transformers';
@@ -19,6 +20,23 @@ describe('GEODIST', () => {
       );
     });
   });
+
+  for (const RESP of [2, 3] as const) {
+    testUtils.testWithClient(`geoDist with string distances on RESP${RESP}`, async client => {
+      const mapped = client.withTypeMapping({
+        [RESP_TYPES.BLOB_STRING]: Buffer,
+        [RESP_TYPES.DOUBLE]: String
+      });
+
+      await client.geoAdd('key', { member: 'a', longitude: 1, latitude: 1 });
+
+      assert.equal(await mapped.geoDist('key', 'a', 'a'), '0.0000');
+      assert.equal(await mapped.geoDist('key', 'a', 'missing'), null);
+    }, {
+      ...GLOBAL.SERVERS.OPEN,
+      clientOptions: { RESP }
+    });
+  }
 
   testUtils.testAll('geoDist null', async client => {
     assert.equal(
