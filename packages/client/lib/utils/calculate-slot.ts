@@ -118,6 +118,8 @@ function toUTF8Array(str: string): number[] {
       utf8[p++] = ((char >> 6) & 63) | 128;
       utf8[p++] = (char & 63) | 128;
     } else {
+      // Node encodes unpaired UTF-16 surrogates as U+FFFD on the wire.
+      if (char >= 0xd800 && char <= 0xdfff) char = 0xfffd;
       utf8[p++] = (char >> 12) | 224;
       utf8[p++] = ((char >> 6) & 63) | 128;
       utf8[p++] = (char & 63) | 128;
