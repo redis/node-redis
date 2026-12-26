@@ -36,4 +36,16 @@ describe('MSETNX', () => {
     client: GLOBAL.SERVERS.OPEN,
     cluster: GLOBAL.CLUSTERS.OPEN
   });
+
+  testUtils.testAll('mSetNX when a key already exists', async client => {
+    await client.set('{key}1', 'value1');
+
+    assert.equal(
+      await client.mSetNX(['{key}1', 'value1', '{key}2', 'value2']),
+      0
+    );
+  }, {
+    client: GLOBAL.SERVERS.OPEN,
+    cluster: GLOBAL.CLUSTERS.OPEN
+  });
 });

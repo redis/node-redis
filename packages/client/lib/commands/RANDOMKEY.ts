@@ -1,5 +1,5 @@
 import { CommandParser } from '../client/parser';
-import { NumberReply, Command } from '../RESP/types';
+import { BlobStringReply, NullReply, Command } from '../RESP/types';
 
 export default {
   // Keyless read: replica-safe, but the metadata-derived isReplicaSafe
@@ -9,5 +9,5 @@ export default {
   parseCommand(parser: CommandParser) {
     parser.push('RANDOMKEY');
   },
-  transformReply: undefined as unknown as () => NumberReply
+  transformReply: undefined as unknown as () => BlobStringReply | NullReply
 } as const satisfies Command;

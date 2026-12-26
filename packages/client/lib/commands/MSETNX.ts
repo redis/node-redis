@@ -1,5 +1,5 @@
 import { CommandParser } from '../client/parser';
-import { SimpleStringReply, Command } from '../RESP/types';
+import { NumberReply, Command } from '../RESP/types';
 import { MSetArguments, parseMSetArguments } from './MSET';
 
 export default {
@@ -7,5 +7,5 @@ export default {
     parser.push('MSETNX');
     return parseMSetArguments(parser, toSet);
   },
-  transformReply: undefined as unknown as () => SimpleStringReply<'OK'>
+  transformReply: undefined as unknown as () => NumberReply<0 | 1>
 } as const satisfies Command;
