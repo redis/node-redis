@@ -8,7 +8,8 @@ import {
   DisconnectsClientError,
   SocketTimeoutDuringMaintenanceError,
   TimeoutError,
-  TimeoutReadError
+  TimeoutReadError,
+  WatchError
 } from '../errors';
 import { PUBSUB_TYPE } from './pub-sub';
 import { useFakeTimers } from 'sinon';
@@ -1130,6 +1131,40 @@ describe('RedisCommandsQueue', () => {
       queue.flushAll(sent => new DisconnectsClientError(sent));
       assert.deepStrictEqual(await outcomes(sent), ['DisconnectsClientError', 'DisconnectsClientError', 'DisconnectsClientError']);
       assert.strictEqual(cancelled, 1);
+    });
+
+    it('rejects a queued watched batch when the connection is flushed', async () => {
+      const queue = createQueue();
+      let sessionLost: boolean | undefined;
+      const watched = queue.addBatch(MULTI, {
+        chainId: Symbol('watched'),
+        watched: true,
+        onCancel: lost => sessionLost = lost
+      });
+      queue.addCommand(['PING']).catch(() => {});
+
+      queue.flushWaitingForReply(new Error('closed'));
+
+      assert.deepStrictEqual(await outcomes(watched), ['WatchError', 'WatchError', 'WatchError']);
+      await assert.rejects(watched[0], WatchError);
+      assert.strictEqual(sessionLost, true);
+      assert.strictEqual(written(queue), '*1\r\n$4\r\nPING\r\n');
+    });
+
+    it('rejects a queued watched batch with WatchError on flushAll', async () => {
+      const queue = createQueue();
+      let sessionLost: boolean | undefined;
+      const watched = queue.addBatch(MULTI, {
+        chainId: Symbol('watched'),
+        watched: true,
+        onCancel: lost => sessionLost = lost
+      });
+
+      queue.flushAll(sent => new DisconnectsClientError(sent));
+
+      assert.deepStrictEqual(await outcomes(watched), ['WatchError', 'WatchError', 'WatchError']);
+      await assert.rejects(watched[0], WatchError);
+      assert.strictEqual(sessionLost, true);
     });
 
     it('keeps the queued tail of a partly written batch out of the timeout', async () => {

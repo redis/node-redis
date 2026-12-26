@@ -935,7 +935,7 @@ describe('Client', () => {
         }
       });
 
-      it('marks the WATCH dirty when a queued MULTI times out after the connection dropped', async () => {
+      it('rejects a queued watched MULTI when the connection drops and keeps the WATCH dirty', async () => {
         const sockets = new Set<net.Socket>();
         const server = net.createServer(socket => {
           sockets.add(socket);
@@ -959,7 +959,7 @@ describe('Client', () => {
           await blockSetImmediate(async () => {
             const batch = assert.rejects(
               client.withCommandOptions({ timeout: 100 }).multi().ping().exec(),
-              TimeoutError
+              WatchError
             );
             server.close();
             sockets.forEach(socket => socket.destroy());
@@ -970,6 +970,53 @@ describe('Client', () => {
           await assert.rejects(client.withCommandOptions({ timeout: 100 }).multi().ping().exec(), WatchError);
         } finally {
           client.destroy();
+          server.close();
+        }
+      });
+
+      it('rejects a queued watched MULTI before it is written after the connection drops', async () => {
+        const sockets = new Set<net.Socket>();
+        const received: Array<Buffer> = [];
+        const server = net.createServer(socket => {
+          sockets.add(socket);
+          socket.on('data', (chunk: Buffer) => {
+            received.push(chunk);
+            socket.write('+OK\r\n'.repeat(countRespCommands(chunk)));
+          });
+        });
+        const port = await getFreePortNumber();
+        await once(server.listen(port), 'listening');
+
+        const client = createClient({
+          socket: { host: '127.0.0.1', port, reconnectStrategy: () => 10 }
+        });
+        client.on('error', () => {});
+
+        try {
+          await client.connect();
+          await client.watch('key');
+          received.length = 0;
+          const reconnected = new Promise<void>(resolve => {
+            client.once('ready', () => resolve());
+          });
+
+          await blockSetImmediate(async () => {
+            const batch = assert.rejects(client.multi().set('key', 'value').exec(), WatchError);
+            sockets.forEach(socket => socket.destroy());
+            await batch;
+          });
+          await reconnected;
+          await new Promise(resolve => setTimeout(resolve, 20));
+
+          // The MULTI never reached the new connection, and the WATCH stays dirty.
+          const sent = Buffer.concat(received).toString();
+          assert.equal(sent.includes('MULTI'), false);
+          assert.equal(sent.includes('$3\r\nSET\r\n'), false);
+          assert.equal(sent.includes('EXEC'), false);
+          await assert.rejects(client.multi().ping().exec(), WatchError);
+        } finally {
+          client.destroy();
+          sockets.forEach(socket => socket.destroy());
           server.close();
         }
       });
@@ -2143,7 +2190,9 @@ describe('Client', () => {
 
       // the rejected EXEC must not use up the WATCH that the reconnect invalidated
       server.listen(port);
-      await once(client, 'ready');
+      await new Promise<void>(resolve => {
+        client.once('ready', () => resolve());
+      });
       await assert.rejects(client.multi().ping().exec(), WatchError);
       assert.deepEqual(await client.multi().ping().execAsPipeline(), ['OK']);
     } finally {

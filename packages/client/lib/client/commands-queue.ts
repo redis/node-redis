@@ -10,7 +10,8 @@ import {
   CommandTimeoutDuringMaintenanceError,
   CommandTimeoutReadDuringMaintenanceError,
   TimeoutError,
-  TimeoutReadError
+  TimeoutReadError,
+  WatchError
 } from '../errors';
 import { MonitorCallback } from '.';
 import { dbgMaintenance } from './enterprise-maintenance-manager';
@@ -131,7 +132,9 @@ export interface CommandToWrite extends CommandWaitingForReply {
    * carries the batch's timeout and abort listeners.
    */
   batch?: 'head' | 'member';
-  onCancel?: () => void;
+  /** The batch only makes sense on the connection its `WATCH` ran on. */
+  watched?: boolean;
+  onCancel?: (sessionLost?: boolean) => void;
   /** Keeps the timeout and abort listeners after the command is written. */
   rejectInFlight?: boolean;
   /** Set when the command moves to the read queue. */
@@ -161,10 +164,13 @@ export interface BatchOptions {
    * when its first command is written, like a single blocking command.
    */
   pipeline?: boolean;
+  /** The batch depends on a `WATCH` issued on the current connection. */
+  watched?: boolean;
   /**
-   * Called when the timeout or abort signal removes the batch before any of it is written.
+   * Called when the batch is removed before any of it is written. `sessionLost` is true
+   * when the connection changed rather than a timeout or abort.
    */
-  onCancel?: () => void;
+  onCancel?: (sessionLost?: boolean) => void;
 }
 
 interface CommandWaitingForReply {
@@ -521,6 +527,7 @@ export default class RedisCommandsQueue {
     node: DoublyLinkedNode<CommandToWrite>,
     value: CommandToWrite,
     err: Error,
+    sessionLost = false
   ) {
     if (value.rejected) return;
 
@@ -536,7 +543,7 @@ export default class RedisCommandsQueue {
         member.value.reject(err);
         member = next;
       }
-      value.onCancel?.();
+      value.onCancel?.(sessionLost);
     }
     this.#toWrite.remove(node);
     value.reject(err);
@@ -675,6 +682,7 @@ export default class RedisCommandsQueue {
 
     if (head) {
       const headValue = head.value;
+      headValue.watched = options.watched;
       headValue.onCancel = options.onCancel;
       if (options.rejectInFlight) {
         headValue.rejectInFlight = true;
@@ -1078,6 +1086,28 @@ export default class RedisCommandsQueue {
     toBeSent.reject(err);
   }
 
+  /**
+   * A watched batch still in `#toWrite` never reached its connection, so the
+   * `WATCH` it depends on is gone along with the session.
+   */
+  #rejectWatchedBatches() {
+    let node = this.#toWrite.head;
+    while (node) {
+      const value = node.value;
+      if (value.watched && value.batch === 'head') {
+        // `#rejectCommand` removes the batch members and clears their links.
+        let next = node.next;
+        while (next?.value.batch === 'member' && next.value.chainId === value.chainId) {
+          next = next.next;
+        }
+        this.#rejectCommand(node, value, new WatchError('Client reconnected after WATCH'), true);
+        node = next;
+      } else {
+        node = node.next;
+      }
+    }
+  }
+
   flushWaitingForReply(err: Error): void {
     this.resetDecoder();
     // reset after the rejects: a rejected in-flight SUBSCRIBE decrements the
@@ -1085,13 +1115,15 @@ export default class RedisCommandsQueue {
     this.#flushWaitingForReply(err);
     this.#pubSub.reset();
 
-    if (!this.#chainInExecution) return;
+    if (this.#chainInExecution) {
+      while (this.#toWrite.head?.value.chainId === this.#chainInExecution) {
+        RedisCommandsQueue.#flushToWrite(this.#toWrite.shift()!, err);
+      }
 
-    while (this.#toWrite.head?.value.chainId === this.#chainInExecution) {
-      RedisCommandsQueue.#flushToWrite(this.#toWrite.shift()!, err);
+      this.#chainInExecution = undefined;
     }
 
-    this.#chainInExecution = undefined;
+    this.#rejectWatchedBatches();
   }
 
   static #rejection(err: QueueRejection, sent: boolean) {
@@ -1107,6 +1139,7 @@ export default class RedisCommandsQueue {
   flushAll(err: QueueRejection): void {
     this.resetDecoder();
     this.#flushWaitingForReply(RedisCommandsQueue.#rejection(err, true));
+    this.#rejectWatchedBatches();
     for (const node of this.#toWrite) {
       RedisCommandsQueue.#flushToWrite(
         node,
