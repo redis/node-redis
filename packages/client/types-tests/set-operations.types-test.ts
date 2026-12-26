@@ -16,3 +16,15 @@ export async function checkSetOperations(
     await mapped[command]('key')
   ];
 }
+
+export async function checkPopCount(
+  resp2: RedisClientType<{}, {}, {}, 2, SetMapping>,
+  resp3: RedisClientType<{}, {}, {}, 3>,
+  mapped: RedisClientType<{}, {}, {}, 3, SetMapping>
+): Promise<[string[], string[], Set<string>]> {
+  return [
+    await resp2.sPopCount('key', 2),
+    await resp3.sPopCount('key', 2),
+    await mapped.sPopCount('key', 2)
+  ];
+}
