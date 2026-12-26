@@ -132,6 +132,37 @@ describe('finalizeFtCursor — FT.AGGREGATE', () => {
     });
   });
 
+  it('uses the cursor MAXIDLE even when a query parameter has the same name', () => {
+    const slots = new FakeSlots();
+    const client = {};
+    slots.clientsByAddress.set('10.0.0.1:6379', client);
+
+    finalizeFtCursor(
+      asSlots(slots),
+      parserOf('FT.AGGREGATE', 'idx', '@tag:{$tag} @age:[$maxidle +inf]',
+        'PARAMS', '4', 'tag', 'WITHCURSOR', 'maxidle', '1',
+        'DIALECT', '2', 'WITHCURSOR', 'COUNT', '10', 'MAXIDLE', '5000'),
+      [{ client } as never],
+      { cursor: 88 }
+    );
+    assert.equal(slots.lookupCursor('1')!.maxIdleMs, 5000);
+  });
+
+  it('does not take MAXIDLE from PARAMS after the cursor options', () => {
+    const slots = new FakeSlots();
+    const client = {};
+    slots.clientsByAddress.set('10.0.0.1:6379', client);
+
+    finalizeFtCursor(
+      asSlots(slots),
+      parserOf('FT.AGGREGATE', 'idx', '@age:[$maxidle +inf]', 'WITHCURSOR', 'COUNT', '10',
+        'PARAMS', '2', 'maxidle', '1', 'DIALECT', '2'),
+      [{ client } as never],
+      [[], 88]
+    );
+    assert.equal(slots.lookupCursor('1')!.maxIdleMs, undefined);
+  });
+
   it('rewrites a raw RESP3 Map reply without mutating the original', () => {
     const slots = new FakeSlots();
     const client = {};
