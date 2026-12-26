@@ -149,6 +149,40 @@ describe('keyPrefix', () => {
     clientOptions: { keyPrefix: PREFIX }
   });
 
+  testUtils.testWithClientPool('applies keyPrefix to borrowed clients and their transactions', async pool => {
+    await pool.execute(async client => {
+      await client.set('borrowed', 'value');
+
+      const replies = await client.multi()
+        .set('transaction', 'value')
+        .get('transaction')
+        .exec();
+
+      assert.deepEqual(replies, ['OK', 'value']);
+    });
+    assert.equal(await pool.get('borrowed'), 'value');
+    assert.equal(await pool.get('transaction'), 'value');
+    assert.deepEqual((await pool.keys('*')).sort(), [`${PREFIX}borrowed`, `${PREFIX}transaction`]);
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: { keyPrefix: PREFIX }
+  });
+
+  testUtils.testWithClientPool('watches the prefixed key on a borrowed client', async pool => {
+    await pool.set('key', 'initial');
+    await pool.execute(async client => {
+      await client.watch('key');
+      await pool.set('key', 'changed');
+
+      await assert.rejects(client.multi().set('key', 'next').exec(), WatchError);
+    });
+    assert.equal(await pool.get('key'), 'changed');
+  }, {
+    ...GLOBAL.SERVERS.OPEN,
+    clientOptions: { keyPrefix: PREFIX },
+    poolOptions: { minimum: 2, maximum: 2 }
+  });
+
   testUtils.testWithCluster('applies keyPrefix and routes on the prefixed key', async cluster => {
     await cluster.set('key', 'value');
     assert.equal(await cluster.get('key'), 'value');

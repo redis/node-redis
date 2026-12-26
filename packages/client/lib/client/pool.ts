@@ -356,13 +356,9 @@ export class RedisClientPool<
     // (createPool spreads the client's options, which never carry an instance).
     clientOptions = { ...clientOptions, himportRegistry: new FieldsetRegistry() };
 
-    // Capture the key prefix for the pool's own parser construction, then strip it from
-    // the pooled clients' options: the pool builds the (already prefixed) parser and hands
-    // it to a pooled client, which never re-parses — so inner clients must not re-prefix.
+    // Borrowed clients also build parsers for typed commands inside execute(). Pool
+    // commands pass their parser directly, so keeping the prefix does not apply it twice.
     this._keyPrefix = clientOptions?.keyPrefix;
-    if (clientOptions?.keyPrefix !== undefined) {
-      clientOptions = { ...clientOptions, keyPrefix: undefined };
-    }
 
     this.#clientFactory = RedisClient.factory(clientOptions).bind(undefined, clientOptions) as () => RedisClientType<M, F, S, RESP, TYPE_MAPPING>;
     this._commandOptions = clientOptions?.commandOptions as CommandOptions<TYPE_MAPPING> | undefined;
@@ -372,8 +368,6 @@ export class RedisClientPool<
   private _commandOptions?: CommandOptions<TYPE_MAPPING>;
   /**
    * The configured key prefix (see {@link RedisClientOptions.keyPrefix}), if any.
-   * The pool builds the (prefixed) parser itself, so it is stripped from the options
-   * handed to pooled clients to avoid double-prefixing.
    * @internal
    */
   _keyPrefix?: RedisArgument;
