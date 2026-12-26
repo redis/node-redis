@@ -20,4 +20,16 @@ describe('HSTRLEN', () => {
     client: GLOBAL.SERVERS.OPEN,
     cluster: GLOBAL.CLUSTERS.OPEN
   });
+
+  testUtils.testAll('hStrLen with an existing field', async client => {
+    await client.hSet('key', 'field', 'value');
+
+    assert.equal(
+      await client.hStrLen('key', 'field'),
+      5
+    );
+  }, {
+    client: GLOBAL.SERVERS.OPEN,
+    cluster: GLOBAL.CLUSTERS.OPEN
+  });
 });
