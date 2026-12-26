@@ -1,11 +1,12 @@
 import { CommandParser } from '../client/parser';
-import { ArrayReply, BlobStringReply, Command } from '../RESP/types';
+import { Command } from '../RESP/types';
 import { RedisVariadicArgument } from './generic-transformers';
+import SMEMBERS from './SMEMBERS';
 
 export default {
   parseCommand(parser: CommandParser, keys: RedisVariadicArgument) {
     parser.push('SDIFF');
     parser.pushKeys(keys);
   },
-  transformReply: undefined as unknown as () => ArrayReply<BlobStringReply>
+  transformReply: SMEMBERS.transformReply
 } as const satisfies Command;
