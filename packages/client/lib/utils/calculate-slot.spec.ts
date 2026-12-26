@@ -2,6 +2,12 @@ import { strict as assert } from 'node:assert';
 import calculateSlot from './calculate-slot';
 
 describe('calculateSlot', () => {
+  it('routes unpaired surrogates like the UTF-8 bytes sent to Redis', () => {
+    for (const key of ['user:\ud83d', '{\ude00}:item', '\ud83d\ud83d\ude00']) {
+      assert.equal(calculateSlot(key), calculateSlot(Buffer.from(key)));
+    }
+  });
+
   describe('empty hash tag handling', () => {
     // Redis treats an empty hash tag ("{}") as no tag at all: it hashes the
     // whole key and stops searching for a tag. The unpatched upstream
