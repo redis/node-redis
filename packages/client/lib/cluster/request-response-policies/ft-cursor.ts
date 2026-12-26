@@ -64,9 +64,21 @@ function isExhausted(cursor: number | string): boolean {
  * client-side TTL instead of expiring instantly.
  */
 function maxIdleFromAggregateArgs(redisArgs: ReadonlyArray<RedisArgument>): number | undefined {
-  for (let i = 0; i < redisArgs.length - 1; i++) {
-    if (argToString(redisArgs[i]).toUpperCase() === 'MAXIDLE') {
-      const n = Number(argToString(redisArgs[i + 1]));
+  // Skip the index and query. PARAMS names and values can also be option names.
+  for (let i = 3; i < redisArgs.length - 1; i++) {
+    const arg = argToString(redisArgs[i]).toUpperCase();
+    if (arg === 'PARAMS') {
+      const count = Number(argToString(redisArgs[i + 1]));
+      if (Number.isSafeInteger(count) && count > 0) i += 1 + count;
+      continue;
+    }
+    if (arg !== 'WITHCURSOR') continue;
+
+    for (let j = i + 1; j < redisArgs.length - 1; j += 2) {
+      const option = argToString(redisArgs[j]).toUpperCase();
+      if (option === 'COUNT') continue;
+      if (option !== 'MAXIDLE') break;
+      const n = Number(argToString(redisArgs[j + 1]));
       return Number.isNaN(n) || n <= 0 ? undefined : n;
     }
   }
