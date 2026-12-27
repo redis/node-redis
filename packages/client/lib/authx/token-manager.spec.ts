@@ -638,6 +638,155 @@ describe('TokenManager', () => {
     });
   });
 
+  describe('long token lifetimes', () => {
+    it('should not request a new token in a loop when the refresh delay exceeds the maximum timer delay', async () => {
+      let requestCount = 0;
+      const provider: IdentityProvider<string> = {
+        requestToken: async () => {
+          requestCount++;
+          return { token: 'long-lived-token', ttlMs: 32 * 24 * 60 * 60 * 1000 };
+        }
+      };
+      const manager = new TokenManager(provider, { expirationRefreshRatio: 0.8 });
+      const listener = new TestListener();
+      const disposable = manager.start(listener);
+
+      try {
+        await delay(50);
+
+        assert.equal(requestCount, 1);
+        assert.equal(listener.receivedTokens.length, 1);
+      } finally {
+        disposable.dispose();
+      }
+    });
+
+    it('should preserve the refresh deadline when an intermediate timer fires late', async () => {
+      const originalSetTimeout = globalThis.setTimeout;
+      const originalClearTimeout = globalThis.clearTimeout;
+      const originalDateNow = Date.now;
+      const originalPerformanceNow = performance.now;
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const MAX_TIMEOUT_MS = 2_147_483_647;
+      let now = 1_000_000_000_000;
+      let monotonicNow = 0;
+      const timers: Array<{ callback: () => void; delay: number; cleared: boolean }> = [];
+
+      Date.now = () => now;
+      performance.now = () => monotonicNow;
+      globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+        const timer = { callback, delay: delay ?? 0, cleared: false };
+        timers.push(timer);
+        return timer as unknown as NodeJS.Timeout;
+      }) as unknown as typeof setTimeout;
+      globalThis.clearTimeout = ((timer: unknown) => {
+        if (timer && typeof timer === 'object' && 'cleared' in timer) {
+          (timer as { cleared: boolean }).cleared = true;
+        }
+      }) as unknown as typeof clearTimeout;
+
+      try {
+        let requestCount = 0;
+        const provider: IdentityProvider<string> = {
+          requestToken: async () => {
+            requestCount++;
+            return { token: 'long-lived-token', ttlMs: 26 * DAY_MS };
+          }
+        };
+        const manager = new TokenManager(provider, { expirationRefreshRatio: 0.99 });
+        const listener = new TestListener();
+        const disposable = manager.start(listener);
+
+        await new Promise((resolve) => originalSetTimeout(resolve, 10));
+
+        assert.equal(requestCount, 1);
+        assert.equal(timers.length, 1);
+        assert.equal(timers[0].delay, MAX_TIMEOUT_MS);
+
+        const refreshDeadline = monotonicNow + Math.floor(26 * DAY_MS * 0.99);
+        // Simulate a process pause: the first chunk fires at day 25.4, long
+        // after that chunk elapsed.
+        now += 25.4 * DAY_MS;
+        monotonicNow += 25.4 * DAY_MS;
+        timers[0].callback();
+
+        assert.equal(timers.length, 2);
+        assert.equal(timers[1].delay, refreshDeadline - monotonicNow);
+
+        now += refreshDeadline - monotonicNow;
+        monotonicNow = refreshDeadline;
+        timers[1].callback();
+        await new Promise((resolve) => originalSetTimeout(resolve, 10));
+        assert.equal(requestCount, 2);
+
+        disposable.dispose();
+      } finally {
+        Date.now = originalDateNow;
+        performance.now = originalPerformanceNow;
+        globalThis.setTimeout = originalSetTimeout;
+        globalThis.clearTimeout = originalClearTimeout;
+      }
+    });
+
+    it('should not postpone a refresh when the wall clock steps backwards', async () => {
+      const originalSetTimeout = globalThis.setTimeout;
+      const originalClearTimeout = globalThis.clearTimeout;
+      const originalDateNow = Date.now;
+      const originalPerformanceNow = performance.now;
+      const HOUR_MS = 60 * 60 * 1000;
+      let wallNow = 1_000_000_000_000;
+      let monotonicNow = 0;
+      const timers: Array<{ callback: () => void; delay: number; cleared: boolean }> = [];
+
+      Date.now = () => wallNow;
+      performance.now = () => monotonicNow;
+      globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+        const timer = { callback, delay: delay ?? 0, cleared: false };
+        timers.push(timer);
+        return timer as unknown as NodeJS.Timeout;
+      }) as unknown as typeof setTimeout;
+      globalThis.clearTimeout = ((timer: unknown) => {
+        if (timer && typeof timer === 'object' && 'cleared' in timer) {
+          (timer as { cleared: boolean }).cleared = true;
+        }
+      }) as unknown as typeof clearTimeout;
+
+      try {
+        let requestCount = 0;
+        const provider: IdentityProvider<string> = {
+          requestToken: async () => {
+            requestCount++;
+            return { token: 'one-hour-token', ttlMs: HOUR_MS };
+          }
+        };
+        const manager = new TokenManager(provider, { expirationRefreshRatio: 0.8 });
+        const listener = new TestListener();
+        const disposable = manager.start(listener);
+
+        await new Promise((resolve) => originalSetTimeout(resolve, 10));
+
+        assert.equal(requestCount, 1);
+        assert.equal(timers.length, 1);
+        assert.equal(timers[0].delay, 48 * 60 * 1000);
+
+        // Wall clock steps back an hour while 48 monotonic minutes elapse.
+        wallNow -= HOUR_MS;
+        monotonicNow += 48 * 60 * 1000;
+        timers[0].callback();
+        await new Promise((resolve) => originalSetTimeout(resolve, 10));
+
+        assert.equal(requestCount, 2);
+
+        disposable.dispose();
+      } finally {
+        Date.now = originalDateNow;
+        performance.now = originalPerformanceNow;
+        globalThis.setTimeout = originalSetTimeout;
+        globalThis.clearTimeout = originalClearTimeout;
+      }
+    });
+  });
+
   describe('disposal during in-flight refresh', () => {
     it('should not cause unhandled rejection when disposed while requestToken resolves', async () => {
       let resolveToken!: (value: TokenResponse<string>) => void;
