@@ -290,11 +290,13 @@ export class TokenManager<T> {
       return;
     }
 
-    this.scheduleRefreshAt(Date.now() + delayMs);
+    // Measure the deadline with a monotonic clock so wall-clock adjustments
+    // cannot postpone or prematurely trigger the refresh.
+    this.scheduleRefreshAt(performance.now() + delayMs);
   }
 
   private scheduleRefreshAt(deadline: number): void {
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       this.refresh();
       return;
@@ -304,12 +306,17 @@ export class TokenManager<T> {
     // long-lived tokens refresh in a tight loop. Wait in the largest supported
     // chunks, keeping the original deadline even if a timer fires late.
     const chunkMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+    const isFinalChunk = chunkMs === remainingMs;
     this.refreshTimeout = setTimeout(() => {
       this.refreshTimeout = null;
       if (!this.listener) {
         return;
       }
-      this.scheduleRefreshAt(deadline);
+      if (isFinalChunk) {
+        this.refresh();
+      } else {
+        this.scheduleRefreshAt(deadline);
+      }
     }, chunkMs);
   }
 
