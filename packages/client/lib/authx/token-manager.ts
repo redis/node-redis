@@ -290,20 +290,26 @@ export class TokenManager<T> {
       return;
     }
 
+    this.scheduleRefreshAt(Date.now() + delayMs);
+  }
+
+  private scheduleRefreshAt(deadline: number): void {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      this.refresh();
+      return;
+    }
+
     // Node clamps setTimeout delays above 2^31-1 ms to 1 ms, which would make
     // long-lived tokens refresh in a tight loop. Wait in the largest supported
-    // chunks and only refresh once the full delay has elapsed.
-    const chunkMs = Math.min(delayMs, MAX_TIMEOUT_MS);
+    // chunks, keeping the original deadline even if a timer fires late.
+    const chunkMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
     this.refreshTimeout = setTimeout(() => {
       this.refreshTimeout = null;
       if (!this.listener) {
         return;
       }
-      if (delayMs > chunkMs) {
-        this.scheduleNextRefresh(delayMs - chunkMs);
-      } else {
-        this.refresh();
-      }
+      this.scheduleRefreshAt(deadline);
     }, chunkMs);
   }
 
