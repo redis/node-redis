@@ -124,6 +124,9 @@ export type TokenStreamListener<T> = {
 
 }
 
+// The largest delay setTimeout accepts without clamping it to 1 ms (2^31 - 1).
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 /**
  * TokenManager is responsible for obtaining/refreshing tokens and notifying listeners about token changes.
  * It uses an IdentityProvider to request tokens. The token refresh is scheduled based on the token's TTL and
@@ -282,12 +285,26 @@ export class TokenManager<T> {
       clearTimeout(this.refreshTimeout);
       this.refreshTimeout = null;
     }
-    if (delayMs === 0) {
+    if (delayMs <= 0) {
       this.refresh();
-    } else {
-      this.refreshTimeout = setTimeout(() => this.refresh(), delayMs);
+      return;
     }
 
+    // Node clamps setTimeout delays above 2^31-1 ms to 1 ms, which would make
+    // long-lived tokens refresh in a tight loop. Wait in the largest supported
+    // chunks and only refresh once the full delay has elapsed.
+    const chunkMs = Math.min(delayMs, MAX_TIMEOUT_MS);
+    this.refreshTimeout = setTimeout(() => {
+      this.refreshTimeout = null;
+      if (!this.listener) {
+        return;
+      }
+      if (delayMs > chunkMs) {
+        this.scheduleNextRefresh(delayMs - chunkMs);
+      } else {
+        this.refresh();
+      }
+    }, chunkMs);
   }
 
   /**

@@ -638,6 +638,30 @@ describe('TokenManager', () => {
     });
   });
 
+  describe('long token lifetimes', () => {
+    it('should not request a new token in a loop when the refresh delay exceeds the maximum timer delay', async () => {
+      let requestCount = 0;
+      const provider: IdentityProvider<string> = {
+        requestToken: async () => {
+          requestCount++;
+          return { token: 'long-lived-token', ttlMs: 32 * 24 * 60 * 60 * 1000 };
+        }
+      };
+      const manager = new TokenManager(provider, { expirationRefreshRatio: 0.8 });
+      const listener = new TestListener();
+      const disposable = manager.start(listener);
+
+      try {
+        await delay(50);
+
+        assert.equal(requestCount, 1);
+        assert.equal(listener.receivedTokens.length, 1);
+      } finally {
+        disposable.dispose();
+      }
+    });
+  });
+
   describe('disposal during in-flight refresh', () => {
     it('should not cause unhandled rejection when disposed while requestToken resolves', async () => {
       let resolveToken!: (value: TokenResponse<string>) => void;
