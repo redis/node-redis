@@ -825,6 +825,30 @@ describe('Client', () => {
       );
     }, GLOBAL.SERVERS.OPEN);
 
+    testUtils.testWithClient('WatchError when a handoff moves a MULTI queued after WATCH (#3783)', async client => {
+      await client.watch('key');
+
+      const { host, port } = client.options!.socket as { host?: string, port: number };
+      client._pause();
+      const exec = assert.rejects(
+        client.multi()
+          .decr('key')
+          .exec(),
+        WatchError
+      );
+      const connection = await client._openHandoffConnection(host ?? 'localhost', port);
+      await client._handoff(connection);
+
+      await exec;
+      assert.equal(await client.get('key'), null);
+      assert.deepEqual(
+        await client.multi()
+          .incr('key')
+          .exec(),
+        [1]
+      );
+    }, GLOBAL.SERVERS.OPEN);
+
     testUtils.testWithClient('should exec after UNWATCH once the client reconnected', async client => {
       await client.watch('key');
       await killClient(client);
@@ -935,7 +959,7 @@ describe('Client', () => {
         }
       });
 
-      it('marks the WATCH dirty when a queued MULTI times out after the connection dropped', async () => {
+      it('rejects a queued MULTI with WatchError before its timeout when the connection dropped', async () => {
         const sockets = new Set<net.Socket>();
         const server = net.createServer(socket => {
           sockets.add(socket);
@@ -959,15 +983,14 @@ describe('Client', () => {
           await blockSetImmediate(async () => {
             const batch = assert.rejects(
               client.withCommandOptions({ timeout: 100 }).multi().ping().exec(),
-              TimeoutError
+              WatchError
             );
             server.close();
             sockets.forEach(socket => socket.destroy());
             await batch;
           });
           assert.equal(client.isReady, false);
-
-          await assert.rejects(client.withCommandOptions({ timeout: 100 }).multi().ping().exec(), WatchError);
+          assert.equal(client.isWatching, false);
         } finally {
           client.destroy();
           server.close();

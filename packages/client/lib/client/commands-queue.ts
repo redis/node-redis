@@ -142,6 +142,8 @@ export interface CommandToWrite extends CommandWaitingForReply {
   batchHead?: CommandToWrite;
   /** On a batch head with `rejectInFlight`: the batch is a pipeline, not a `MULTI`. */
   pipeline?: boolean;
+  /** On a batch head: the `MULTI` relies on a WATCH (see `rejectWatchedBatches`). */
+  watched?: boolean;
 }
 
 export interface BatchCommand {
@@ -165,6 +167,8 @@ export interface BatchOptions {
    * Called when the timeout or abort signal removes the batch before any of it is written.
    */
   onCancel?: () => void;
+  /** The `MULTI` relies on a WATCH (see `rejectWatchedBatches`). */
+  watched?: boolean;
 }
 
 interface CommandWaitingForReply {
@@ -676,6 +680,7 @@ export default class RedisCommandsQueue {
     if (head) {
       const headValue = head.value;
       headValue.onCancel = options.onCancel;
+      headValue.watched = options.watched;
       if (options.rejectInFlight) {
         headValue.rejectInFlight = true;
         headValue.batchEntries = entries;
@@ -1092,6 +1097,23 @@ export default class RedisCommandsQueue {
     }
 
     this.#chainInExecution = undefined;
+  }
+
+  /**
+   * Rejects every queued `MULTI` that relies on a WATCH and has nothing written yet. Once
+   * the connection is lost the server forgets the WATCH, so its EXEC would always run.
+   */
+  rejectWatchedBatches(err: Error): void {
+    const heads: Array<DoublyLinkedNode<CommandToWrite>> = [];
+    for (const node of this.#toWrite.nodes()) {
+      if (node.value.watched && !this.#isBatchStarted(node.value)) heads.push(node);
+    }
+
+    for (const node of heads) {
+      // The WATCH is gone, so `onCancel` must not restore it.
+      node.value.onCancel = undefined;
+      this.#rejectCommand(node, node.value, err);
+    }
   }
 
   static #rejection(err: QueueRejection, sent: boolean) {
