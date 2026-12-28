@@ -60,10 +60,12 @@ import {
 } from "@opentelemetry/sdk-metrics";
 
 const sdk = new NodeSDK({
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new ConsoleMetricExporter(),
-    exportIntervalMillis: 1000,
-  }),
+  metricReaders: [
+    new PeriodicExportingMetricReader({
+      exporter: new ConsoleMetricExporter(),
+      exportIntervalMillis: 1000,
+    }),
+  ],
 });
 
 await sdk.start();
