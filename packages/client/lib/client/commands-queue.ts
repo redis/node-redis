@@ -345,6 +345,10 @@ export default class RedisCommandsQueue {
       isShardedUnsubscribe &&
       !this.#waitingForReply.head?.value.isShardedUnsubscribeReply?.(push)
     ) {
+      // A `SUNSUBSCRIBE` without channels that had nothing left to unsubscribe, because
+      // the pushes for a moved slot already settled it.
+      if (push[1] === null) return true;
+
       const channel = push[1].toString(),
         listeners = this.#pubSub.removeShardedListeners(channel);
       // no listeners: an `sUnsubscribe` that raced the move already removed them

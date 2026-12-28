@@ -401,6 +401,7 @@ export class PubSub {
       flagged
     };
     this.#pendingOps.add(pending);
+    let echoedChannels: Set<string> | undefined;
     return {
       args,
       channelsCounter,
@@ -431,8 +432,13 @@ export class PubSub {
       // rejection of the wire command is a success for the caller
       carried: () => pending.carried,
       isShardedUnsubscribeReply: type === PUBSUB_TYPE.SHARDED ?
-        // without channels, it is answered with every subscribed channel
-        push => args.length === 1 || args.includes(push[1]?.toString()) :
+        push => {
+          // without channels, it is answered with every subscribed channel
+          if (args.length === 1) return true;
+          // built on the first push, from the names as the server sends them back
+          echoedChannels ??= new Set(args.slice(1).map(channel => Buffer.from(channel as string).toString()));
+          return echoedChannels.has(push[1]?.toString());
+        } :
         undefined
     } satisfies PubSubCommand;
   }
