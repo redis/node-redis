@@ -544,7 +544,25 @@ export class PubSub {
     const listeners = this.listeners[PUBSUB_TYPE.SHARDED].get(channel);
     this.listeners[PUBSUB_TYPE.SHARDED].delete(channel);
     this.#updateIsActive();
-    return listeners;
+    if (!listeners) return;
+
+    // apply the unsubscribes that still wait for their reply, or the new owner
+    // of the slot would subscribe to a channel the caller is leaving
+    const remaining: PubSubListeners = {
+      [PUBSUB_TYPE.CHANNELS]: new Map(),
+      [PUBSUB_TYPE.PATTERNS]: new Map(),
+      [PUBSUB_TYPE.SHARDED]: new Map([[channel, listeners]])
+    };
+    for (const pending of this.#pendingOps) {
+      // a pending subscribe gets its own answer from the server
+      if (!pending.flagged) continue;
+      pending.applyTo(remaining);
+      // the entry belongs to the new owner's client now
+      pending.flagged.delete(listeners);
+    }
+    listeners.unsubscribing = false;
+
+    return remaining[PUBSUB_TYPE.SHARDED].get(channel);
   }
 
   removeAllListeners() {

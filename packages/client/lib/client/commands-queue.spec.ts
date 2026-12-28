@@ -1328,6 +1328,67 @@ describe('RedisCommandsQueue', () => {
       assert.deepStrictEqual(moved, []);
     });
 
+    describe('while a SUNSUBSCRIBE waits behind an in-flight SSUBSCRIBE', () => {
+      const first = () => {},
+        second = () => {};
+
+      async function createQueue() {
+        const moved: Array<[string, Array<unknown>, boolean]> = [],
+          queue = new RedisCommandsQueue(3, null, (channel, listeners) => {
+            moved.push([channel, [...listeners.strings], listeners.unsubscribing]);
+          }, 'test-client');
+        for (const [channel, listener] of [['a', first], ['b', first], ['b', second]] as const) {
+          const subscribed = queue.subscribe(PUBSUB_TYPE.SHARDED, channel, listener);
+          drain(queue);
+          if (subscribed) queue.decoder.write(push('ssubscribe', channel, 1));
+          await subscribed;
+        }
+        const inFlight = queue.subscribe(PUBSUB_TYPE.SHARDED, 'c', first)!;
+        return { queue, moved, inFlight };
+      }
+
+      for (const [title, args, expected] of [
+        ['of the channel', ['a'], [['b', [first, second], false]]],
+        ['of one listener', [['a', 'b'], first], [['b', [second], false]]],
+        ['of every channel', [], []]
+      ] as const) {
+        it(`does not move what the SUNSUBSCRIBE ${title} removes`, async () => {
+          const { queue, moved, inFlight } = await createQueue();
+          const unsubscribed = queue.unsubscribe(
+            PUBSUB_TYPE.SHARDED,
+            args[0] as string | Array<string> | undefined,
+            args[1]
+          );
+          drain(queue);
+          queue.decoder.write(push('sunsubscribe', 'a', 1));
+          queue.decoder.write(push('sunsubscribe', 'b', 0));
+          assert.deepStrictEqual(moved, expected);
+
+          queue.decoder.write(push('ssubscribe', 'c', 1));
+          await inFlight;
+          queue.decoder.write(push('sunsubscribe', args.length === 0 ? 'c' : 'a', 0));
+          await unsubscribed;
+          assert.strictEqual(queue.isEmpty(), true);
+        });
+      }
+
+      it('leaves a re-subscribe of the channel to its own reply', async () => {
+        const { queue, moved, inFlight } = await createQueue();
+        const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'a'),
+          resubscribed = queue.subscribe(PUBSUB_TYPE.SHARDED, 'a', second)!;
+        drain(queue);
+        queue.decoder.write(push('sunsubscribe', 'a', 0));
+        assert.deepStrictEqual(moved, []);
+
+        queue.decoder.write(push('ssubscribe', 'c', 1));
+        queue.decoder.write(push('sunsubscribe', 'a', 1));
+        queue.decoder.write(push('ssubscribe', 'a', 2));
+        await Promise.all([inFlight, unsubscribed, resubscribed]);
+        queue.decoder.write(push('sunsubscribe', 'a', 1));
+        assert.deepStrictEqual(moved, [['a', [second], false]]);
+      });
+    });
+
     it('ignores the late reply of a SUNSUBSCRIBE without channels that a move already settled', async () => {
       const { queue, moved } = await createSubscribedQueue('a');
       const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED),
