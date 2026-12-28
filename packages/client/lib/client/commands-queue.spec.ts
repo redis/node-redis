@@ -1253,6 +1253,82 @@ describe('RedisCommandsQueue', () => {
     });
   });
 
+  describe('sunsubscribe pushes sent by the server', () => {
+    function push(type: string, channel: string, count: number) {
+      return Buffer.from(
+        `>3\r\n$${type.length}\r\n${type}\r\n$${channel.length}\r\n${channel}\r\n:${count}\r\n`
+      );
+    }
+
+    function drain(queue: RedisCommandsQueue) {
+      for (const _ of queue.commandsToWrite());
+    }
+
+    async function createSubscribedQueue(...channels: Array<string>) {
+      const moved: Array<string> = [],
+        queue = new RedisCommandsQueue(3, null, channel => moved.push(channel), 'test-client');
+      for (const [i, channel] of channels.entries()) {
+        const subscribed = queue.subscribe(PUBSUB_TYPE.SHARDED, channel, () => {});
+        drain(queue);
+        queue.decoder.write(push('ssubscribe', channel, i + 1));
+        await subscribed;
+      }
+      return { queue, moved };
+    }
+
+    it('does not take them as the reply of an in-flight command', async () => {
+      const { queue, moved } = await createSubscribedQueue('a', 'b');
+      const first = queue.addCommand(['GET', '1']),
+        second = queue.addCommand(['GET', '2']);
+      drain(queue);
+      queue.decoder.write(push('sunsubscribe', 'a', 1));
+      queue.decoder.write(push('sunsubscribe', 'b', 0));
+      queue.decoder.write(Buffer.from('$1\r\n1\r\n$1\r\n2\r\n'));
+
+      assert.deepStrictEqual(await Promise.all([first, second]), ['1', '2']);
+      assert.deepStrictEqual(moved, ['a', 'b']);
+    });
+
+    it('does not take them as the reply of an in-flight SSUBSCRIBE', async () => {
+      const { queue, moved } = await createSubscribedQueue('a');
+      let settled = false;
+      const subscribed = queue.subscribe(PUBSUB_TYPE.SHARDED, 'b', () => {})!
+        .then(() => { settled = true; });
+      drain(queue);
+      queue.decoder.write(push('sunsubscribe', 'a', 0));
+      await wait(0);
+      assert.strictEqual(settled, false);
+      assert.deepStrictEqual(moved, ['a']);
+
+      queue.decoder.write(push('ssubscribe', 'b', 1));
+      await subscribed;
+    });
+
+    it('does not take them as the reply of a SUNSUBSCRIBE of another channel', async () => {
+      const { queue, moved } = await createSubscribedQueue('a', 'b');
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'b');
+      drain(queue);
+      queue.decoder.write(push('sunsubscribe', 'a', 1));
+      assert.deepStrictEqual(moved, ['a']);
+      assert.strictEqual(queue.isEmpty(), false);
+
+      queue.decoder.write(push('sunsubscribe', 'b', 0));
+      await unsubscribed;
+      assert.deepStrictEqual(moved, ['a']);
+    });
+
+    it('does not report a channel that is being unsubscribed as moved', async () => {
+      const { queue, moved } = await createSubscribedQueue('a');
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'a');
+      drain(queue);
+      // one for the slot that moved, one for the SUNSUBSCRIBE
+      queue.decoder.write(push('sunsubscribe', 'a', 0));
+      queue.decoder.write(push('sunsubscribe', 'a', 0));
+      await unsubscribed;
+      assert.deepStrictEqual(moved, []);
+    });
+  });
+
   describe('RESP2 pub/sub decoder reset', () => {
     function createResp2Queue() {
       return new RedisCommandsQueue(2, null, () => {}, 'test-client');

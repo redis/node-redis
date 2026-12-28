@@ -55,6 +55,8 @@ export type PubSubCommand = (
      * the subscription change lives on, on the adopting member.
      */
     carried?: () => boolean;
+    /** `SUNSUBSCRIBE` only: whether a `sunsubscribe` push is a reply to this command. */
+    isShardedUnsubscribeReply?: (push: Array<Buffer>) => boolean;
   }
 );
 
@@ -427,7 +429,11 @@ export class PubSub {
       },
       // a carried removal took effect on the snapshot, so the teardown's
       // rejection of the wire command is a success for the caller
-      carried: () => pending.carried
+      carried: () => pending.carried,
+      isShardedUnsubscribeReply: type === PUBSUB_TYPE.SHARDED ?
+        // without channels, it is answered with every subscribed channel
+        push => args.length === 1 || args.includes(push[1]?.toString()) :
+        undefined
     } satisfies PubSubCommand;
   }
 
@@ -528,8 +534,8 @@ export class PubSub {
     return false;
   }
 
-  removeShardedListeners(channel: string): ChannelListeners {
-    const listeners = this.listeners[PUBSUB_TYPE.SHARDED].get(channel)!;
+  removeShardedListeners(channel: string): ChannelListeners | undefined {
+    const listeners = this.listeners[PUBSUB_TYPE.SHARDED].get(channel);
     this.listeners[PUBSUB_TYPE.SHARDED].delete(channel);
     this.#updateIsActive();
     return listeners;
