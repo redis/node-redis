@@ -959,7 +959,7 @@ describe('Client', () => {
         }
       });
 
-      it('marks the WATCH dirty when a queued MULTI times out after the connection dropped', async () => {
+      it('rejects a queued MULTI with WatchError before its timeout when the connection dropped', async () => {
         const sockets = new Set<net.Socket>();
         const server = net.createServer(socket => {
           sockets.add(socket);
@@ -983,15 +983,14 @@ describe('Client', () => {
           await blockSetImmediate(async () => {
             const batch = assert.rejects(
               client.withCommandOptions({ timeout: 100 }).multi().ping().exec(),
-              TimeoutError
+              WatchError
             );
             server.close();
             sockets.forEach(socket => socket.destroy());
             await batch;
           });
           assert.equal(client.isReady, false);
-
-          await assert.rejects(client.withCommandOptions({ timeout: 100 }).multi().ping().exec(), WatchError);
+          assert.equal(client.isWatching, false);
         } finally {
           client.destroy();
           server.close();
