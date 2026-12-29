@@ -21,6 +21,12 @@ export interface SortOptions {
   ALPHA?: boolean;
 }
 
+function hasWildcard(pattern: RedisArgument): boolean {
+  return typeof pattern === 'string'
+    ? pattern.includes('*')
+    : pattern.includes(0x2a);
+}
+
 /**
  * Parses sort arguments for the SORT command
  * 
@@ -37,7 +43,14 @@ export function parseSortArguments(
 
   if (options?.BY !== undefined) {
     parser.push('BY');
-    parser.pushPrefixed(options.BY);
+    // Redis skips sorting when the BY pattern has no `*` (including `nosort`).
+    // Prefixing a wildcard-free value with a `keyPrefix` that itself contains
+    // `*` would turn that order-preserving request into an external-key sort.
+    if (hasWildcard(options.BY)) {
+      parser.pushPrefixed(options.BY);
+    } else {
+      parser.push(options.BY);
+    }
   }
 
   if (options?.LIMIT) {

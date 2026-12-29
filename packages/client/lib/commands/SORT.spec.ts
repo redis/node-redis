@@ -94,6 +94,26 @@ describe('SORT', () => {
         assert.deepEqual(parser.keys, ['app:list']);
       });
 
+      it('leaves wildcard-free BY values unprefixed, even with a wildcard keyPrefix', () => {
+        const parser = new BasicCommandParser('tenant:*:');
+        SORT.parseCommand(parser, 'list', {
+          BY: 'nosort',
+          GET: ['#', 'n_*']
+        });
+        assert.deepEqual(
+          parser.redisArgs,
+          ['SORT', 'tenant:*:list', 'BY', 'nosort', 'GET', '#', 'GET', 'tenant:*:n_*']
+        );
+        assert.deepEqual(parser.keys, ['tenant:*:list']);
+
+        const emptyParser = new BasicCommandParser('tenant:*:');
+        SORT.parseCommand(emptyParser, 'list', { BY: '' });
+        assert.deepEqual(
+          emptyParser.redisArgs,
+          ['SORT', 'tenant:*:list', 'BY', '']
+        );
+      });
+
       it('prefixes the SORT STORE destination but not GET #', () => {
         const parser = new BasicCommandParser('app:');
         SORT_STORE.parseCommand(parser, 'list', 'out', {
