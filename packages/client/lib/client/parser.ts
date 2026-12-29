@@ -52,6 +52,12 @@ export interface CommandParser {
    * (e.g. a sharded Pub/Sub channel in `SPUBLISH`).
    */
   pushKey: (key: RedisArgument, applyPrefix?: boolean) => unknown; // normal push of keys
+  /**
+   * Push a value with the configured `keyPrefix` prepended, without
+   * registering it as a routing key — for key patterns (e.g. `SORT` BY/GET)
+   * that are prefixed on the wire but are not concrete keys.
+   */
+  pushPrefixed: (val: RedisArgument) => unknown;
   pushKeys: (keys: RedisVariadicArgument) => unknown; // push multiple keys at a time
   pushKeysLength: (keys: RedisVariadicArgument) => unknown; // push multiple keys at a time
   /**
@@ -159,6 +165,10 @@ export class BasicCommandParser implements CommandParser {
 
   pushKey(key: RedisArgument, applyPrefix = true) {
     this.#addKey(key, applyPrefix);
+  }
+
+  pushPrefixed(val: RedisArgument) {
+    this.#redisArgs.push(prefixKey(this.#keyPrefix, val));
   }
 
   /**

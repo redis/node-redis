@@ -36,7 +36,8 @@ export function parseSortArguments(
   parser.pushKey(key);
 
   if (options?.BY !== undefined) {
-    parser.push('BY', options.BY);
+    parser.push('BY');
+    parser.pushPrefixed(options.BY);
   }
 
   if (options?.LIMIT) {
@@ -48,12 +49,15 @@ export function parseSortArguments(
   }
 
   if (options?.GET !== undefined) {
-    if (Array.isArray(options.GET)) {
-      for (const pattern of options.GET) {
-        parser.push('GET', pattern);
+    const patterns = Array.isArray(options.GET) ? options.GET : [options.GET];
+    for (const pattern of patterns) {
+      parser.push('GET');
+      // `GET #` refers to the element itself, not a key pattern.
+      if (pattern === '#' || (Buffer.isBuffer(pattern) && pattern.toString() === '#')) {
+        parser.push(pattern);
+      } else {
+        parser.pushPrefixed(pattern);
       }
-    } else {
-      parser.push('GET', options.GET);
     }
   }
 

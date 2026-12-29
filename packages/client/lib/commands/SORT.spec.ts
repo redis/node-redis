@@ -1,7 +1,9 @@
 import { strict as assert } from 'node:assert';
 import testUtils, { GLOBAL } from '../test-utils';
 import SORT from './SORT';
+import SORT_STORE from './SORT_STORE';
 import { parseArgs } from './generic-transformers';
+import { BasicCommandParser } from '../client/parser';
 
 describe('SORT', () => {
   describe('transformArguments', () => {
@@ -76,6 +78,34 @@ describe('SORT', () => {
         }),
         ['SORT', 'key', 'ALPHA']
       );
+    });
+
+    describe('with keyPrefix', () => {
+      it('prefixes BY and GET patterns without registering them as routing keys', () => {
+        const parser = new BasicCommandParser('app:');
+        SORT.parseCommand(parser, 'list', {
+          BY: 'w_*',
+          GET: ['#', 'n_*']
+        });
+        assert.deepEqual(
+          parser.redisArgs,
+          ['SORT', 'app:list', 'BY', 'app:w_*', 'GET', '#', 'GET', 'app:n_*']
+        );
+        assert.deepEqual(parser.keys, ['app:list']);
+      });
+
+      it('prefixes the SORT STORE destination but not GET #', () => {
+        const parser = new BasicCommandParser('app:');
+        SORT_STORE.parseCommand(parser, 'list', 'out', {
+          BY: 'w_*',
+          GET: ['#', 'n_*']
+        });
+        assert.deepEqual(
+          parser.redisArgs,
+          ['SORT', 'app:list', 'BY', 'app:w_*', 'GET', '#', 'GET', 'app:n_*', 'STORE', 'app:out']
+        );
+        assert.deepEqual(parser.keys, ['app:list', 'app:out']);
+      });
     });
 
     it('with BY, LIMIT, GET, DIRECTION, ALPHA', () => {

@@ -132,6 +132,15 @@ describe('BasicCommandParser', () => {
       assert.equal(parser.firstKey, undefined);
     });
 
+    it('pushPrefixed prefixes on the wire without routing keys', () => {
+      const parser = new BasicCommandParser('app:');
+      parser.push('SORT', 'app:list', 'BY');
+      parser.pushPrefixed('w_*');
+      assert.deepEqual(parser.redisArgs, ['SORT', 'app:list', 'BY', 'app:w_*']);
+      assert.deepEqual(parser.keys, []);
+      assert.equal(parser.firstKey, undefined);
+    });
+
     it('does not prefix non-key arguments (push / pushVariadic)', () => {
       const parser = new BasicCommandParser('app:');
       parser.push('SET');
