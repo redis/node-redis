@@ -1212,6 +1212,109 @@ describe('RedisClusterSlots', () => {
     });
   });
 
+  describe('topology refresh when reconnectStrategy gives up (#2806)', () => {
+    // Replies to CLUSTER SLOTS with one shard, owned by `getOwnerPort()`, and
+    // to everything else with +OK.
+    async function startFakeNode(getOwnerPort: () => number) {
+      const sockets = new Set<Socket>();
+      let discoveries = 0;
+      const server = createServer(socket => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+        socket.on('data', chunk => {
+          for (const command of chunk.toString().split('*').filter(part => /^\d+\r\n\$/.test(part))) {
+            if (/CLUSTER\r\n\$5\r\nSLOTS/i.test(command)) {
+              discoveries++;
+              const port = getOwnerPort();
+              socket.write(`*1\r\n*3\r\n:0\r\n:16383\r\n*3\r\n$9\r\n127.0.0.1\r\n:${port}\r\n$5\r\n${port}\r\n`);
+            } else {
+              socket.write('+OK\r\n');
+            }
+          }
+        });
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      return {
+        port: (server.address() as AddressInfo).port,
+        discoveries: () => discoveries,
+        dropConnections() {
+          for (const socket of sockets) socket.destroy();
+        },
+        async close() {
+          for (const socket of sockets) socket.destroy();
+          if (!server.listening) return;
+          server.close();
+          await once(server, 'close');
+        }
+      };
+    }
+
+    it('moves the slots of a lost master although every new client gives up at once', async () => {
+      let owner = 0;
+      const lost = await startFakeNode(() => owner);
+      const promoted = await startFakeNode(() => owner);
+      owner = lost.port;
+
+      const slots = new RedisClusterSlots({
+        rootNodes: [{ socket: { host: '127.0.0.1', port: promoted.port } }],
+        defaults: { socket: { reconnectStrategy: false } },
+        topologyRefreshOnReconnectionAttemptStrategy: 50,
+        RESP: 2
+      }, () => true, 'test-cluster');
+
+      try {
+        await slots.connect();
+        const terminated = once((await slots.getClientAndSlotNumber('key', false)).client, 'terminated');
+        await lost.close();
+        await terminated;
+        owner = promoted.port;
+
+        // Like an application that keeps sending commands for the lost shard
+        const deadline = Date.now() + 1500;
+        let client;
+        while (!client && Date.now() < deadline) {
+          client = await slots.getClientAndSlotNumber('key', false).then(({ client }) => client, () => sleep(10));
+        }
+        assert.ok(client, 'the slots must move to the promoted node');
+        assert.equal(slots.slots[0].master.port, promoted.port);
+      } finally {
+        slots.destroy();
+        await lost.close();
+        await promoted.close();
+      }
+    });
+
+    it('does not refresh when the new clients connect', async () => {
+      let owner = 0;
+      const server = await startFakeNode(() => owner);
+      owner = server.port;
+
+      const slots = new RedisClusterSlots({
+        rootNodes: [{ socket: { host: '127.0.0.1', port: server.port } }],
+        defaults: { socket: { reconnectStrategy: false } },
+        topologyRefreshOnReconnectionAttemptStrategy: 50,
+        RESP: 2
+      }, () => true, 'test-cluster');
+
+      try {
+        await slots.connect();
+        const [node] = slots.masters;
+        for (let i = 0; i < 3; i++) {
+          const terminated = once(await slots.nodeClient(node), 'terminated');
+          server.dropConnections();
+          await terminated;
+          await slots.nodeClient(node);
+          await sleep(60);
+        }
+        assert.equal(server.discoveries(), 1);
+      } finally {
+        slots.destroy();
+        await server.close();
+      }
+    });
+  });
+
   describe('pubSubNode re-pick on unreachable node (#3685)', () => {
     type TestSlots = RedisClusterSlots<
       Record<string, never>,

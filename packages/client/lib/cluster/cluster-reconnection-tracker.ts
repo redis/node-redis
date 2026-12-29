@@ -19,7 +19,10 @@ export default class ClusterReconnectionTracker {
   static #DEFAULT_TOPOLOGY_REFRESH_ON_RECONNECTION_ATTEMPT = 5_000;
 
   readonly #strategy?: ClusterTopologyRefreshOnReconnectionAttemptStrategy;
-  /** Maps client ID to its node address for clients currently in a reconnecting state */
+  /**
+   * Maps client ID to its node address for clients currently in a reconnecting state.
+   * An attempt that outlives its client uses the node address as the ID.
+   */
   readonly #reconnectingClients = new Map<string, string>();
   /** Timestamp of the first reconnection attempt in the current reconnection cycle */
   #firstReconnectionAt?: number;

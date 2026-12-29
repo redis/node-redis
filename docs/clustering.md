@@ -44,7 +44,7 @@ await cluster.close();
 
 ### Topology refresh during reconnection
 
-`topologyRefreshOnReconnectionAttemptStrategy` is not a polling interval. The cluster client checks the elapsed time when a node attempts to reconnect, including nodes that have never connected. With the default `5000`, the first attempt starts the clock; a later attempt can trigger a background topology refresh once at least five seconds have elapsed. The refresh can also move the dedicated Pub/Sub connection off an unreachable node.
+`topologyRefreshOnReconnectionAttemptStrategy` is not a polling interval. The cluster client checks the elapsed time when a node attempts to reconnect, including nodes that have never connected. With the default `5000`, the first attempt starts the clock; a later attempt can trigger a background topology refresh once at least five seconds have elapsed. When a node's `reconnectStrategy` gives up, the next command for the node connects a new client, which counts as an attempt too. The refresh can also move the dedicated Pub/Sub connection off an unreachable node.
 
 Set the option to `false` or `0` to disable reconnect-triggered refreshes. A callback receives the timestamp at which the current wait started (the first reconnection attempt, or the last refresh that this option triggered) and can return a delay in milliseconds, or `false`, `0`, or `undefined` to skip the refresh. This option does not change how the client handles `MOVED` replies.
 

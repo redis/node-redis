@@ -525,6 +525,7 @@ export default class RedisClusterSlots<
         if (!inUse) {
           this.nodeByAddress.delete(address);
           this.#removedNodes.add(node);
+          this.#reconnectionTracker.removeClient(address);
         }
       }
 
@@ -771,6 +772,7 @@ export default class RedisClusterSlots<
           this.replicas = this.replicas.filter(replica => replica.address !== sourceAddress);
           this.nodeByAddress.delete(sourceAddress);
           this.#removedNodes.add(sourceNode);
+          this.#reconnectionTracker.removeClient(sourceAddress);
           // If the source terminated while we awaited, a concurrent nodeClient()
           // may have connected a replacement. Close it now, before anything below
           // can throw: the node is untracked, so nothing else ever would.
@@ -982,6 +984,8 @@ export default class RedisClusterSlots<
       })
       .on('ready', () => {
         this.#reconnectionTracker.removeClient(client._clientId);
+        // nodeClient() tracks its attempts by address
+        this.#reconnectionTracker.removeClient(address);
       })
       .on('ready', () => emit('node-ready', clientInfo))
       .on('terminated', () => {
@@ -1048,6 +1052,12 @@ export default class RedisClusterSlots<
     if (this.#shutDown || this.#removedNodes.has(node))
       return Promise.reject(new ClientClosedError());
     // if the node is disconnected
+    // Connecting a new client to a node whose last one gave up is a
+    // reconnection attempt too (#2806). It is tracked by address, so that the
+    // wait for a topology refresh carries over from one client to the next.
+    // With a reconnectStrategy that gives up sooner, it would start over every
+    // time, and the slots of a lost node would never move.
+    this.#onNodeReconnectionAttempt(node.address, node.address);
     const connectPromise = this.#createNodeClient(node);
     return this.#waitForNodeClient(node, node.client, connectPromise);
   }
