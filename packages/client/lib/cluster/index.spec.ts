@@ -1230,6 +1230,40 @@ describe('Cluster', () => {
       minimumDockerVersion: [7]
     });
 
+    for (const reconnecting of [false, true]) {
+      testUtils.testWithCluster(`keeps the sharded pub/sub client when it loses its connection during an unsubscribe${reconnecting ? ' that started while reconnecting' : ''}`, async cluster => {
+        const { master } = cluster.slots[10328], // slot of `channel`
+          listener = spy();
+        await cluster.sSubscribe('channel', listener);
+        const { client } = master.pubSub!,
+          nodeClient = await cluster.nodeClient(master),
+          loseConnection = async () => {
+            const lost = new Promise(resolve => client.once('reconnecting', resolve));
+            await nodeClient.sendCommand(['CLIENT', 'KILL', 'TYPE', 'pubsub']);
+            await lost;
+          };
+
+        if (reconnecting) await loseConnection();
+        // an unsubscribe of a channel that already moved succeeds although the
+        // connection is lost, so the other channels must still be resubscribed
+        await cluster._slots.executeShardedUnsubscribeCommand('channel', async () => {
+          if (!client.isReady) await new Promise(resolve => client.once('ready', resolve));
+          await loseConnection();
+        });
+        assert.equal(master.pubSub?.client, client);
+
+        // sharded PubSub does not buffer, so publish until the listener receives
+        for (let i = 0; i < 50 && !listener.called; i++) {
+          await cluster.sPublish('channel', 'message');
+          await setTimeout(100);
+        }
+        assert.ok(listener.calledWithExactly('message', 'channel'));
+      }, {
+        serverArguments: [],
+        minimumDockerVersion: [7]
+      });
+    }
+
     testUtils.testWithCluster('closes the sharded pub/sub client of a master demoted by a failover', async cluster => {
       await cluster.connect();
 

@@ -1945,6 +1945,13 @@ export default class RedisClusterSlots<
 
     await unsubscribe(client);
 
+    // losing the connection also makes the client inactive, but it still has to
+    // resubscribe its other channels and send the subscribes it has queued
+    if (
+      !client.isReady &&
+      (client.getPubSubListeners(PUBSUB_TYPE.SHARDED).size !== 0 || !client._getQueue().isEmpty())
+    ) return;
+
     if (!client.isPubSubActive) {
       this.#reconnectionTracker.removeClient(client._clientId);
       client.destroy();
