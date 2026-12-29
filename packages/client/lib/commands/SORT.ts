@@ -21,6 +21,16 @@ export interface SortOptions {
   ALPHA?: boolean;
 }
 
+function pushGetPattern(parser: CommandParser, pattern: RedisArgument) {
+  parser.push('GET');
+  // `#` stands for the element itself, it is not a key name
+  if (pattern.toString() === '#') {
+    parser.push(pattern);
+  } else {
+    parser.pushKeyPattern(pattern);
+  }
+}
+
 /**
  * Parses sort arguments for the SORT command
  * 
@@ -36,7 +46,8 @@ export function parseSortArguments(
   parser.pushKey(key);
 
   if (options?.BY !== undefined) {
-    parser.push('BY', options.BY);
+    parser.push('BY');
+    parser.pushKeyPattern(options.BY);
   }
 
   if (options?.LIMIT) {
@@ -50,10 +61,10 @@ export function parseSortArguments(
   if (options?.GET !== undefined) {
     if (Array.isArray(options.GET)) {
       for (const pattern of options.GET) {
-        parser.push('GET', pattern);
+        pushGetPattern(parser, pattern);
       }
     } else {
-      parser.push('GET', options.GET);
+      pushGetPattern(parser, options.GET);
     }
   }
 

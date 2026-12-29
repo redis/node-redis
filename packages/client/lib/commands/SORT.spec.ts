@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import testUtils, { GLOBAL } from '../test-utils';
 import SORT from './SORT';
 import { parseArgs } from './generic-transformers';
+import { BasicCommandParser } from '../client/parser';
 
 describe('SORT', () => {
   describe('transformArguments', () => {
@@ -19,6 +20,16 @@ describe('SORT', () => {
         }),
         ['SORT', 'key', 'BY', 'pattern']
       );
+    });
+
+    it('applies keyPrefix to BY and GET patterns, but not to #', () => {
+      const parser = new BasicCommandParser('app:');
+      SORT.parseCommand(parser, 'key', { BY: 'weight_*', GET: ['#', 'object_*->name'] });
+      assert.deepEqual(
+        parser.redisArgs,
+        ['SORT', 'app:key', 'BY', 'app:weight_*', 'GET', '#', 'GET', 'app:object_*->name']
+      );
+      assert.deepEqual(parser.keys, ['app:key']);
     });
 
     it('preserves empty BY and GET patterns', () => {

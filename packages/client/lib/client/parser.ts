@@ -60,6 +60,11 @@ export interface CommandParser {
    * (e.g. `FT.SEARCH … INKEYS`) that still need the configured prefix on the wire.
    */
   pushPrefixedVariadicWithLength: (vals: RedisVariadicArgument) => unknown;
+  /**
+   * Push a key name pattern (e.g. `SORT ... BY`/`GET`), prepending `keyPrefix`
+   * without registering it as a routing key.
+   */
+  pushKeyPattern: (pattern: RedisArgument) => unknown;
 }
 
 export class BasicCommandParser implements CommandParser {
@@ -189,6 +194,10 @@ export class BasicCommandParser implements CommandParser {
     } else {
       this.#addKey(keys, true);
     }
+  }
+
+  pushKeyPattern(pattern: RedisArgument) {
+    this.#redisArgs.push(prefixKey(this.#keyPrefix, pattern));
   }
 
   pushPrefixedVariadicWithLength(vals: RedisVariadicArgument) {
