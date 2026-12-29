@@ -275,6 +275,7 @@ import PUBSUB_SHARDNUMSUB from './PUBSUB_SHARDNUMSUB';
 import PUBSUB_SHARDCHANNELS from './PUBSUB_SHARDCHANNELS';
 import RANDOMKEY from './RANDOMKEY';
 import READONLY from './READONLY';
+import READWRITE from './READWRITE';
 import RENAME from './RENAME';
 import RENAMENX from './RENAMENX';
 import REPLICAOF from './REPLICAOF';
@@ -306,6 +307,7 @@ import SETRANGE from './SETRANGE';
 import SEXPIRE from './SEXPIRE';
 import SEXPIREAT from './SEXPIREAT';
 import SEXPIRETIME from './SEXPIRETIME';
+import SHUTDOWN from './SHUTDOWN';
 import SINTER from './SINTER';
 import SINTERCARD from './SINTERCARD';
 import SINTERSTORE from './SINTERSTORE';
@@ -4125,6 +4127,18 @@ export default {
    */
   readonly: READONLY,
   /**
+   * Constructs the READWRITE command
+   *
+   * @see https://redis.io/commands/readwrite/
+   */
+  READWRITE,
+  /**
+   * Constructs the READWRITE command
+   *
+   * @see https://redis.io/commands/readwrite/
+   */
+  readwrite: READWRITE,
+  /**
    * Constructs the RENAME command
    *
    * @param key - The key to rename
@@ -4618,6 +4632,20 @@ export default {
    * @see https://redis.io/commands/sexpiretime/
    */
   sExpireTime: SEXPIRETIME,
+  /**
+   * Constructs the SHUTDOWN command
+   *
+   * @param options - Options for the SHUTDOWN command
+   * @see https://redis.io/commands/shutdown/
+   */
+  SHUTDOWN,
+  /**
+   * Constructs the SHUTDOWN command
+   *
+   * @param options - Options for the SHUTDOWN command
+   * @see https://redis.io/commands/shutdown/
+   */
+  shutdown: SHUTDOWN,
   /**
    * Constructs the SINTER command
    *
