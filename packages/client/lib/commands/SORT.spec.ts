@@ -98,11 +98,11 @@ describe('SORT', () => {
         const parser = new BasicCommandParser('tenant:*:');
         SORT.parseCommand(parser, 'list', {
           BY: 'nosort',
-          GET: ['#', 'n_*']
+          GET: ['#', 'fixed']
         });
         assert.deepEqual(
           parser.redisArgs,
-          ['SORT', 'tenant:*:list', 'BY', 'nosort', 'GET', '#', 'GET', 'tenant:*:n_*']
+          ['SORT', 'tenant:*:list', 'BY', 'nosort', 'GET', '#', 'GET', 'fixed']
         );
         assert.deepEqual(parser.keys, ['tenant:*:list']);
 
@@ -124,6 +124,23 @@ describe('SORT', () => {
           ['SORT', 'tenant:*:list', 'GET', '#', 'GET', 'fixed', 'GET', '', 'GET', Buffer.from('fixed')]
         );
         assert.deepEqual(parser.keys, ['tenant:*:list']);
+      });
+
+      it('rejects wildcard SORT patterns when keyPrefix also contains a wildcard', () => {
+        const message = /keyPrefix also contains '\*'/;
+
+        assert.throws(
+          () => SORT.parseCommand(new BasicCommandParser('tenant:*:'), 'list', { BY: 'w_*' }),
+          message
+        );
+        assert.throws(
+          () => SORT.parseCommand(new BasicCommandParser('tenant:*:'), 'list', { GET: ['#', 'n_*'] }),
+          message
+        );
+        assert.throws(
+          () => SORT.parseCommand(new BasicCommandParser(Buffer.from('tenant:*:')), 'list', { GET: Buffer.from('n_*') }),
+          message
+        );
       });
 
       it('prefixes the SORT STORE destination but not GET #', () => {

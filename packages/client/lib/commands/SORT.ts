@@ -1,4 +1,4 @@
-import { CommandParser } from '../client/parser';
+import { CommandParser, hasWildcard } from '../client/parser';
 import { RedisArgument, ArrayReply, BlobStringReply, Command } from '../RESP/types';
 
 /**
@@ -19,12 +19,6 @@ export interface SortOptions {
   GET?: RedisArgument | Array<RedisArgument>;
   DIRECTION?: 'ASC' | 'DESC';
   ALPHA?: boolean;
-}
-
-function hasWildcard(pattern: RedisArgument): boolean {
-  return typeof pattern === 'string'
-    ? pattern.includes('*')
-    : pattern.includes(0x2a);
 }
 
 /**

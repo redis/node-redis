@@ -33,6 +33,15 @@ export function prefixKeys(keyPrefix: RedisArgument | undefined, keys: RedisVari
     : [prefixKey(keyPrefix, keys)];
 }
 
+/**
+ * Returns whether a key or pattern contains Redis's `*` wildcard.
+ */
+export function hasWildcard(value: RedisArgument): boolean {
+  return typeof value === 'string'
+    ? value.includes('*')
+    : value.includes(0x2a);
+}
+
 export type CommandIdentifier = { command: string, subcommand: string | undefined };
 
 export interface CommandParser {
@@ -56,6 +65,8 @@ export interface CommandParser {
    * Push a value with the configured `keyPrefix` prepended, without
    * registering it as a routing key — for key patterns (e.g. `SORT` BY/GET)
    * that are prefixed on the wire but are not concrete keys.
+   * Throws when both `keyPrefix` and the pattern contain `*`, because Redis
+   * substitutes only the first wildcard.
    */
   pushPrefixed: (val: RedisArgument) => unknown;
   pushKeys: (keys: RedisVariadicArgument) => unknown; // push multiple keys at a time
@@ -168,6 +179,11 @@ export class BasicCommandParser implements CommandParser {
   }
 
   pushPrefixed(val: RedisArgument) {
+    if (this.#keyPrefix !== undefined && hasWildcard(this.#keyPrefix) && hasWildcard(val)) {
+      throw new TypeError(
+        "Cannot prefix a SORT pattern containing '*' when keyPrefix also contains '*' (Redis substitutes only the first wildcard)"
+      );
+    }
     this.#redisArgs.push(prefixKey(this.#keyPrefix, val));
   }
 
