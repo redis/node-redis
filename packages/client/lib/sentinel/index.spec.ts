@@ -5,7 +5,7 @@ import { RESP_TYPES } from '../RESP/decoder';
 import { AbortError, ScanIteratorInterruptedError, TimeoutError, WatchError } from "../errors";
 import { RedisSentinelConfig, SentinelFramework } from "./test-util";
 import { RedisSentinelEvent, RedisSentinelType, RedisSentinelClientType, RedisNode } from "./types";
-import RedisSentinel, { RedisSentinelInternal } from "./index";
+import RedisSentinel, { RedisSentinelClient, RedisSentinelInternal } from "./index";
 import { mergeSentinelNodes } from "./utils";
 import { RedisArgument, RedisModules, RedisFunctions, RedisScripts, RespVersions, TypeMapping } from '../RESP/types';
 import { promisify } from 'node:util';
@@ -16,6 +16,33 @@ import { spy } from 'sinon';
 const execAsync = promisify(exec);
 
 describe('RedisSentinel', () => {
+  it('builds RedisSentinelClient.factory once per RedisSentinel instance across use() and acquire()', async () => {
+    const factorySpy = spy(RedisSentinelClient, 'factory');
+    const origGetLease = RedisSentinelInternal.prototype.getClientLease;
+    const origReleaseLease = RedisSentinelInternal.prototype.releaseClientLease;
+    RedisSentinelInternal.prototype.getClientLease = async () => ({ id: 1 });
+    RedisSentinelInternal.prototype.releaseClientLease = () => undefined;
+
+    try {
+      const sentinel = RedisSentinel.create({
+        name: 'mymaster',
+        sentinelRootNodes: [{ host: 'localhost', port: 26379 }]
+      });
+      assert.equal(factorySpy.callCount, 1);
+
+      await sentinel.use(async () => {});
+      await sentinel.use(async () => {});
+      const lease = await sentinel.acquire();
+      await lease.release();
+
+      assert.equal(factorySpy.callCount, 1);
+    } finally {
+      factorySpy.restore();
+      RedisSentinelInternal.prototype.getClientLease = origGetLease;
+      RedisSentinelInternal.prototype.releaseClientLease = origReleaseLease;
+    }
+  });
+
   it('scanIterator watches for a master change without a listener on the emitter callers use', async () => {
     // a caller's removeAllListeners() must not hide a master change from the iteration
     const sentinel = RedisSentinel.create({

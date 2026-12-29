@@ -38,6 +38,10 @@ export function attachConfig<
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dynamic prototype patching
     Class: any = class extends BaseClass {};
 
+  // Trigger V8 dictionary mode on Class.prototype before attaching hundreds of commands.
+  // Having an object inherit from the prototype avoids O(n^2) descriptor-array copying on each addition.
+  Object.create(Class.prototype);
+
   for (const [name, command] of Object.entries(commands)) {
     Class.prototype[name] = createCommand(command, RESP);
   }
