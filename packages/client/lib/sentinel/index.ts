@@ -993,7 +993,8 @@ export class RedisSentinelInternal<
 
     /* persistent object for life of sentinel object */
     this.#pubSubProxy = new PubSubProxy(
-      this.#nodeClientOptions,
+      // same precedence as #createClient: node client options can overwrite the globally set RESP
+      { RESP: this.#RESP, ...this.#nodeClientOptions },
       err => this.emit('error', err)
     );
   }
