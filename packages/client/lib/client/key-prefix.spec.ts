@@ -75,6 +75,39 @@ describe('keyPrefix', () => {
     assert.deepEqual((await client.keys('*')).sort(), [`${PREFIX}list`, `${PREFIX}sorted`]);
   }, OPTIONS);
 
+  testUtils.testWithClient('prefixes the BY and GET patterns of SORT while leaving GET # alone', async client => {
+    await client.rPush('list', ['1', '2', '3']);
+    await client.mSet([
+      ['w_1', '30'],
+      ['w_2', '10'],
+      ['w_3', '20'],
+      ['n_1', 'one'],
+      ['n_2', 'two'],
+      ['n_3', 'three']
+    ]);
+
+    assert.deepEqual(
+      await client.sort('list', { BY: 'w_*' }),
+      ['2', '3', '1']
+    );
+    assert.deepEqual(
+      await client.sort('list', { GET: ['#', 'n_*'] }),
+      ['1', 'one', '2', 'two', '3', 'three']
+    );
+    assert.deepEqual(
+      await client.sortRo('list', { BY: 'w_*', GET: ['#', 'n_*'] }),
+      ['2', 'two', '3', 'three', '1', 'one']
+    );
+    assert.equal(
+      await client.sortStore('list', 'out', { BY: 'w_*', GET: ['#', 'n_*'] }),
+      6
+    );
+    assert.deepEqual(
+      await client.lRange('out', 0, -1),
+      ['2', 'two', '3', 'three', '1', 'one']
+    );
+  }, OPTIONS);
+
   testUtils.testWithClient('prefixes the KEYS of a script while keeping numkeys correct', async client => {
     await client.eval(
       "redis.call('SET', KEYS[1], ARGV[1]); return 1",

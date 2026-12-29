@@ -1,4 +1,4 @@
-import { CommandParser } from '../client/parser';
+import { CommandParser, hasWildcard } from '../client/parser';
 import { RedisArgument, ArrayReply, BlobStringReply, Command } from '../RESP/types';
 
 /**
@@ -36,7 +36,15 @@ export function parseSortArguments(
   parser.pushKey(key);
 
   if (options?.BY !== undefined) {
-    parser.push('BY', options.BY);
+    parser.push('BY');
+    // Redis skips sorting when the BY pattern has no `*` (including `nosort`).
+    // Prefixing a wildcard-free value with a `keyPrefix` that itself contains
+    // `*` would turn that order-preserving request into an external-key sort.
+    if (hasWildcard(options.BY)) {
+      parser.pushPrefixed(options.BY);
+    } else {
+      parser.push(options.BY);
+    }
   }
 
   if (options?.LIMIT) {
@@ -48,12 +56,17 @@ export function parseSortArguments(
   }
 
   if (options?.GET !== undefined) {
-    if (Array.isArray(options.GET)) {
-      for (const pattern of options.GET) {
-        parser.push('GET', pattern);
+    const patterns = Array.isArray(options.GET) ? options.GET : [options.GET];
+    for (const pattern of patterns) {
+      parser.push('GET');
+      // Redis treats a GET pattern without `*` as a constant lookup (and
+      // `GET #` refers to the element itself). Prefixing such a value with a
+      // `keyPrefix` that contains `*` would turn it into a key pattern.
+      if (hasWildcard(pattern)) {
+        parser.pushPrefixed(pattern);
+      } else {
+        parser.push(pattern);
       }
-    } else {
-      parser.push('GET', options.GET);
     }
   }
 
