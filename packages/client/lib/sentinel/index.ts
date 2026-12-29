@@ -295,6 +295,7 @@ export default class RedisSentinel<
 
   #internal: RedisSentinelInternal<M, F, S, RESP, TYPE_MAPPING>;
   #options: RedisSentinelOptions<M, F, S, RESP, TYPE_MAPPING>;
+  #clientFactory: ReturnType<typeof RedisSentinelClient.factory<M, F, S, RESP, TYPE_MAPPING>>;
   readonly #identity: ClientIdentity;
 
   /**
@@ -365,6 +366,7 @@ export default class RedisSentinel<
     this.#options = options;
 
     this.#commandOptions = { timeout: DEFAULT_COMMAND_TIMEOUT, ...options.commandOptions };
+    this.#clientFactory = RedisSentinelClient.factory(options);
 
     this.#internal = new RedisSentinelInternal<M, F, S, RESP, TYPE_MAPPING>(options, this.#identity.id);
     this.#internal.on('error', err => this.emit('error', err));
@@ -524,7 +526,7 @@ export default class RedisSentinel<
 
     try {
       return await fn(
-        RedisSentinelClient.create(this._self.#options, this._self.#internal, clientInfo, this.commandOptions)
+        this._self.#clientFactory(this._self.#internal, clientInfo, this.commandOptions)
       );
     } finally {
       const promise = this._self.#internal.releaseClientLease(clientInfo);
@@ -702,7 +704,7 @@ export default class RedisSentinel<
    */
   async acquire(): Promise<RedisSentinelClientType<M, F, S, RESP, TYPE_MAPPING>> {
     const clientInfo = await this._self.#internal.getClientLease();
-    return RedisSentinelClient.create(this._self.#options, this._self.#internal, clientInfo, this.commandOptions);
+    return this._self.#clientFactory(this._self.#internal, clientInfo, this.commandOptions);
   }
 
   getSentinelNode(): RedisNode | undefined {
