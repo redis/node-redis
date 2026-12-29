@@ -10,7 +10,7 @@ import {
   TimeoutError,
   TimeoutReadError
 } from '../errors';
-import { PUBSUB_TYPE } from './pub-sub';
+import { PUBSUB_TYPE, type ChannelListeners } from './pub-sub';
 import { useFakeTimers } from 'sinon';
 
 describe('RedisCommandsQueue', () => {
@@ -1389,6 +1389,149 @@ describe('RedisCommandsQueue', () => {
       await unsubscribed;
 
       assert.deepStrictEqual(await monitorOneLine(queue), ['1 [0 127.0.0.1:1] "PING"']);
+    });
+  });
+
+  describe('sharded pub/sub pushes', () => {
+    function createQueue() {
+      const moved: Array<{ channel: string; listeners: ChannelListeners }> = [];
+      const queue = new RedisCommandsQueue(3, null, (channel, listeners) => {
+        moved.push({ channel, listeners });
+      }, 'test-client');
+      return { queue, moved };
+    }
+
+    function drain(queue: RedisCommandsQueue) {
+      for (const _ of queue.commandsToWrite());
+    }
+
+    function push(...items: Array<string | number>) {
+      return Buffer.from(
+        `>${items.length}\r\n` +
+        items.map(item => {
+          if (typeof item === 'number') return `:${item}\r\n`;
+          return `$${Buffer.byteLength(item)}\r\n${item}\r\n`;
+        }).join('')
+      );
+    }
+
+    async function subscribeSharded(queue: RedisCommandsQueue, channel: string, listener = () => {}) {
+      const subscribed = queue.subscribe(PUBSUB_TYPE.SHARDED, channel, listener);
+      assert.ok(subscribed);
+      drain(queue);
+      queue.decoder.write(push('ssubscribe', channel, 1));
+      await subscribed;
+      return listener;
+    }
+
+    it('emits a channel move while another sharded subscribe is waiting for its reply', async () => {
+      const { queue, moved } = createQueue();
+      const heldListener = await subscribeSharded(queue, 'held');
+
+      let otherResolved = false;
+      const other = queue.subscribe(PUBSUB_TYPE.SHARDED, 'other', () => {});
+      assert.ok(other);
+      void other.then(() => { otherResolved = true; });
+      drain(queue);
+
+      queue.decoder.write(push('sunsubscribe', 'held', 0));
+      assert.deepStrictEqual(moved.map(({ channel }) => channel), ['held']);
+      assert.deepStrictEqual([...moved[0].listeners.strings], [heldListener]);
+      assert.strictEqual(otherResolved, false);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('held'), false);
+
+      queue.decoder.write(push('ssubscribe', 'other', 1));
+      await other;
+      assert.strictEqual(otherResolved, true);
+    });
+
+    it('uses a sunsubscribe for the waited-on channel as the unsubscribe reply', async () => {
+      const { queue, moved } = createQueue();
+      await subscribeSharded(queue, 'held');
+
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'held');
+      assert.ok(unsubscribed);
+      drain(queue);
+      queue.decoder.write(push('sunsubscribe', 'held', 0));
+      await unsubscribed;
+
+      assert.strictEqual(moved.length, 0);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('held'), false);
+    });
+
+    it('emits a move for another channel while an unsubscribe waits for its reply', async () => {
+      const { queue, moved } = createQueue();
+      await subscribeSharded(queue, 'held');
+      await subscribeSharded(queue, 'other');
+
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'other');
+      assert.ok(unsubscribed);
+      drain(queue);
+
+      queue.decoder.write(push('sunsubscribe', 'held', 0));
+      assert.deepStrictEqual(moved.map(({ channel }) => channel), ['held']);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('other'), true);
+
+      queue.decoder.write(push('sunsubscribe', 'other', 0));
+      await unsubscribed;
+      assert.strictEqual(moved.length, 1);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('other'), false);
+    });
+
+    it('does not resubscribe a moved channel with an unsubscribe already queued', async () => {
+      const { queue, moved } = createQueue();
+      await subscribeSharded(queue, 'held');
+
+      const other = queue.subscribe(PUBSUB_TYPE.SHARDED, 'other', () => {});
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'held');
+      assert.ok(other);
+      assert.ok(unsubscribed);
+      drain(queue);
+
+      queue.decoder.write(push('sunsubscribe', 'held', 0));
+      assert.deepStrictEqual(moved, []);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('held'), false);
+
+      queue.decoder.write(push('ssubscribe', 'other', 1));
+      await other;
+      queue.decoder.write(push('sunsubscribe', 'held', 0));
+      await unsubscribed;
+
+      assert.deepStrictEqual(moved, []);
+    });
+
+    it('consumes a sunsubscribe as the reply to an argument-less unsubscribe', async () => {
+      const { queue, moved } = createQueue();
+      await subscribeSharded(queue, 'a');
+      await subscribeSharded(queue, 'b');
+
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED);
+      assert.ok(unsubscribed);
+      drain(queue);
+      queue.decoder.write(push('sunsubscribe', 'a', 1));
+      queue.decoder.write(push('sunsubscribe', 'b', 0));
+      await unsubscribed;
+
+      assert.strictEqual(moved.length, 0);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).size, 0);
+    });
+
+    it('accepts a null-channel acknowledgement for an argument-less unsubscribe', async () => {
+      const { queue, moved } = createQueue();
+
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED);
+      assert.ok(unsubscribed);
+      drain(queue);
+      queue.decoder.write(Buffer.from('>3\r\n$12\r\nsunsubscribe\r\n_\r\n:0\r\n'));
+      await unsubscribed;
+
+      assert.deepStrictEqual(moved, []);
+    });
+
+    it('ignores a sunsubscribe for a channel with no listeners', () => {
+      const { queue, moved } = createQueue();
+      queue.decoder.write(push('sunsubscribe', 'ghost', 0));
+      assert.deepStrictEqual(moved, []);
     });
   });
 

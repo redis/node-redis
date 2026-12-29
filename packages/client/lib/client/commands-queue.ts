@@ -173,6 +173,11 @@ interface CommandWaitingForReply {
   /** Already rejected; a sent command keeps its read-queue place until its reply. */
   rejected?: boolean;
   channelsCounter: number | undefined;
+  /**
+   * On an in-flight SUNSUBSCRIBE: the channels it unsubscribes from, or
+   * `null` for the argument-less form that unsubscribes from every channel.
+   */
+  shardedUnsubscribeChannels?: ReadonlySet<string> | null;
   typeMapping: TypeMapping | undefined;
 }
 
@@ -336,15 +341,34 @@ export default class RedisCommandsQueue {
     // TODO: type
     if (this.#pubSub.handleMessageReply(push)) return true;
 
-    const isShardedUnsubscribe = PubSub.isShardedUnsubscribe(push);
-    if (isShardedUnsubscribe && !this.#waitingForReply.length) {
-      const channel = push[1].toString();
-      this.#onShardedChannelMoved(
-        channel,
-        this.#pubSub.removeShardedListeners(channel),
-      );
+    if (PubSub.isShardedUnsubscribe(push)) {
+      // an argument-less SUNSUBSCRIBE with no subscriptions is answered with
+      // a null channel
+      const channel: string | undefined = push[1]?.toString(),
+        head = this.#waitingForReply.head?.value,
+        isReply =
+          head?.shardedUnsubscribeChannels === null ||
+          (channel !== undefined && head?.shardedUnsubscribeChannels?.has(channel) === true);
+      if (!isReply) {
+        if (channel !== undefined) {
+          const listeners = this.#pubSub.removeShardedListeners(channel);
+          // a channel with an unsubscribe in flight should not be resubscribed
+          // on its new node; its pending reply still completes the removal
+          if (listeners && !listeners.unsubscribing) {
+            this.#onShardedChannelMoved(channel, listeners);
+          }
+        }
+        return true;
+      }
+      if (
+        (Number.isNaN(head!.channelsCounter!) &&
+          push[2] === this.#pubSub.residualAfterUnsubscribeAll(push)) ||
+        --head!.channelsCounter! === 0
+      ) {
+        this.#waitingForReply.shift()!.resolve();
+      }
       return true;
-    } else if (isShardedUnsubscribe || PubSub.isStatusReply(push)) {
+    } else if (PubSub.isStatusReply(push)) {
       const head = this.#waitingForReply.head!.value;
       if (
         (Number.isNaN(head.channelsCounter!) &&
@@ -697,10 +721,11 @@ export default class RedisCommandsQueue {
   }
 
   #addPubSubCommand(command: PubSubCommand, asap = false, chainId?: symbol) {
+    const args = command.args!;
     return new Promise<void>((resolve, reject) => {
       this.#addToWrite(
         {
-          args: command.args,
+          args,
           chainId,
           abort: undefined,
           timerEntry: undefined,
@@ -721,6 +746,11 @@ export default class RedisCommandsQueue {
             }
           },
           channelsCounter: command.channelsCounter,
+          shardedUnsubscribeChannels: PubSub.isShardedUnsubscribe(args) ?
+            Number.isNaN(command.channelsCounter) ?
+              null :
+              new Set(args.slice(1).map(arg => arg.toString())) :
+            undefined,
           typeMapping: PUSH_TYPE_MAPPING,
         },
         asap,

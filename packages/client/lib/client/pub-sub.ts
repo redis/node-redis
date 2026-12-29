@@ -76,9 +76,9 @@ export class PubSub {
     );
   }
 
-  static isShardedUnsubscribe(reply: Array<Buffer>): boolean {
+  static isShardedUnsubscribe(reply: ReadonlyArray<RedisArgument>): boolean {
     const firstElement = typeof reply[0] === 'string' ? Buffer.from(reply[0]) : reply[0];
-    return COMMANDS[PUBSUB_TYPE.SHARDED].unsubscribe.equals(firstElement);
+    return Buffer.isBuffer(firstElement) && COMMANDS[PUBSUB_TYPE.SHARDED].unsubscribe.equals(firstElement);
   }
 
   // The count Redis reports on an UNSUBSCRIBE/PUNSUBSCRIBE reply is the total of the
@@ -528,8 +528,9 @@ export class PubSub {
     return false;
   }
 
-  removeShardedListeners(channel: string): ChannelListeners {
-    const listeners = this.listeners[PUBSUB_TYPE.SHARDED].get(channel)!;
+  removeShardedListeners(channel: string): ChannelListeners | undefined {
+    const listeners = this.listeners[PUBSUB_TYPE.SHARDED].get(channel);
+    if (!listeners) return;
     this.listeners[PUBSUB_TYPE.SHARDED].delete(channel);
     this.#updateIsActive();
     return listeners;
