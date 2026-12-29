@@ -351,10 +351,12 @@ export default class RedisCommandsQueue {
           (channel !== undefined && head?.shardedUnsubscribeChannels?.has(channel) === true);
       if (!isReply) {
         if (channel !== undefined) {
-          const listeners = this.#pubSub.removeShardedListeners(channel);
+          const listeners = this.#pubSub.getShardedListeners(channel);
           // a channel with an unsubscribe in flight should not be resubscribed
-          // on its new node; its pending reply still completes the removal
-          if (listeners && !listeners.unsubscribing) {
+          // on its new node; keep its listeners until that reply settles so a
+          // rejected unsubscribe doesn't drop the still-active subscription
+          if (listeners && !listeners.unsubscribing &&
+            this.#pubSub.removeShardedListeners(channel)) {
             this.#onShardedChannelMoved(channel, listeners);
           }
         }

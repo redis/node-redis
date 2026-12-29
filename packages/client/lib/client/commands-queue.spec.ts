@@ -1490,7 +1490,7 @@ describe('RedisCommandsQueue', () => {
 
       queue.decoder.write(push('sunsubscribe', 'held', 0));
       assert.deepStrictEqual(moved, []);
-      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('held'), false);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('held'), true);
 
       queue.decoder.write(push('ssubscribe', 'other', 1));
       await other;
@@ -1498,6 +1498,28 @@ describe('RedisCommandsQueue', () => {
       await unsubscribed;
 
       assert.deepStrictEqual(moved, []);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('held'), false);
+    });
+
+    it('keeps a moved channel when its queued unsubscribe is rejected', async () => {
+      const { queue, moved } = createQueue();
+      const listener = await subscribeSharded(queue, 'held');
+
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'held');
+      assert.ok(unsubscribed);
+
+      queue.decoder.write(push('sunsubscribe', 'held', 0));
+      assert.deepStrictEqual(moved, []);
+      assert.strictEqual(queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).has('held'), true);
+
+      drain(queue);
+      queue.decoder.write(Buffer.from('-NOPERM no permission\r\n'));
+      await assert.rejects(unsubscribed, /NOPERM/);
+
+      const listeners = queue.getPubSubListeners(PUBSUB_TYPE.SHARDED).get('held');
+      assert.ok(listeners);
+      assert.strictEqual(listeners.unsubscribing, false);
+      assert.strictEqual(listeners.strings.has(listener), true);
     });
 
     it('consumes a sunsubscribe as the reply to an argument-less unsubscribe', async () => {

@@ -528,6 +528,10 @@ export class PubSub {
     return false;
   }
 
+  getShardedListeners(channel: string): ChannelListeners | undefined {
+    return this.listeners[PUBSUB_TYPE.SHARDED].get(channel);
+  }
+
   removeShardedListeners(channel: string): ChannelListeners | undefined {
     const listeners = this.listeners[PUBSUB_TYPE.SHARDED].get(channel);
     if (!listeners) return;
