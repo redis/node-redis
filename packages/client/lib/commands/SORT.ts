@@ -65,11 +65,13 @@ export function parseSortArguments(
     const patterns = Array.isArray(options.GET) ? options.GET : [options.GET];
     for (const pattern of patterns) {
       parser.push('GET');
-      // `GET #` refers to the element itself, not a key pattern.
-      if (pattern === '#' || (Buffer.isBuffer(pattern) && pattern.toString() === '#')) {
-        parser.push(pattern);
-      } else {
+      // Redis treats a GET pattern without `*` as a constant lookup (and
+      // `GET #` refers to the element itself). Prefixing such a value with a
+      // `keyPrefix` that contains `*` would turn it into a key pattern.
+      if (hasWildcard(pattern)) {
         parser.pushPrefixed(pattern);
+      } else {
+        parser.push(pattern);
       }
     }
   }

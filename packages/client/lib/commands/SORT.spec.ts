@@ -114,6 +114,18 @@ describe('SORT', () => {
         );
       });
 
+      it('leaves wildcard-free GET values unprefixed, even with a wildcard keyPrefix', () => {
+        const parser = new BasicCommandParser('tenant:*:');
+        SORT.parseCommand(parser, 'list', {
+          GET: ['#', 'fixed', '', Buffer.from('fixed')]
+        });
+        assert.deepEqual(
+          parser.redisArgs,
+          ['SORT', 'tenant:*:list', 'GET', '#', 'GET', 'fixed', 'GET', '', 'GET', Buffer.from('fixed')]
+        );
+        assert.deepEqual(parser.keys, ['tenant:*:list']);
+      });
+
       it('prefixes the SORT STORE destination but not GET #', () => {
         const parser = new BasicCommandParser('app:');
         SORT_STORE.parseCommand(parser, 'list', 'out', {
