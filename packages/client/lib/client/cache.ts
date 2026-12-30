@@ -483,10 +483,20 @@ function generateCacheKey(redisArgs: ReadonlyArray<RedisArgument>): string {
   return tmp.join('_');
 }
 
+// Most cached keys (prefixed ids, ASCII words) have no character above 0x7f.
+function isAscii(key: string): boolean {
+  for (let i = 0; i < key.length; i++) {
+    if (key.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
+}
+
 // Indexes Redis keys by the bytes on the wire so invalidation can tell binary keys apart.
 // Strings are sent as UTF-8; push invalidations always arrive as Buffers of those same bytes.
 function encodeKeyForInvalidationIndex(key: RedisArgument): string {
   if (typeof key === 'string') {
+    // The wire bytes of an ASCII key are the key itself.
+    if (isAscii(key)) return key;
     return Buffer.from(key, 'utf8').toString('latin1');
   }
   return key.toString('latin1');
@@ -957,10 +967,10 @@ export class BasicClientSideCache extends ClientSideCacheProvider {
     }
 
     this.#cacheKeyToEntryMap.set(cacheKey, cacheEntry);
-    this.#cacheKeyToKeysMap.set(cacheKey, keys.map(encodeKeyForInvalidationIndex));
+    const encodedKeys = keys.map(encodeKeyForInvalidationIndex);
+    this.#cacheKeyToKeysMap.set(cacheKey, encodedKeys);
 
-    for (const key of keys) {
-      const encodedKey = encodeKeyForInvalidationIndex(key);
+    for (const encodedKey of encodedKeys) {
       if (!this.#keyToCacheKeySetMap.has(encodedKey)) {
         this.#keyToCacheKeySetMap.set(encodedKey, new Set<string>());
       }
