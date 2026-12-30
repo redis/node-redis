@@ -1175,6 +1175,64 @@ describe('Cluster', () => {
       minimumDockerVersion: [7]
     });
 
+    // The server's SUNSUBSCRIBE for a moved channel can reach the client while
+    // an SSUBSCRIBE for another channel on that node waits for its reply. The
+    // push must still move the channel, not count as that command's reply.
+    testUtils.testWithCluster('should resubscribe a sharded channel moved while another sSubscribe waits for its reply', async cluster => {
+      const SLOT = 10328, // slot of `channel`
+        migrating = cluster.slots[SLOT].master,
+        importing = cluster.masters.find(master => master !== migrating)!,
+        [migratingClient, importingClient] = await Promise.all([
+          cluster.nodeClient(migrating),
+          cluster.nodeClient(importing)
+        ]);
+
+      // a channel that stays on `migrating`
+      let other!: string;
+      for (let i = 0; !other; i++) {
+        const slot = calculateSlot(`other-${i}`);
+        if (slot !== SLOT && cluster.slots[slot].master === migrating) other = `other-${i}`;
+      }
+
+      // keep the socket of the sharded PubSub client, to hold its replies
+      const createConnection = spy(net, 'createConnection');
+      const listener = spy();
+      try {
+        await cluster.sSubscribe('channel', listener);
+      } finally {
+        createConnection.restore();
+      }
+      const socket = createConnection.returnValues
+        .find(socket => socket.remotePort === migrating.port)!;
+      assert.ok(socket, 'the sharded PubSub client socket');
+
+      // hold the replies, so the server's SUNSUBSCRIBE for the moved channel
+      // arrives before the reply to the SSUBSCRIBE sent after it
+      socket.pause();
+      await Promise.all([
+        migratingClient.clusterDelSlots(SLOT),
+        importingClient.clusterDelSlots(SLOT),
+        importingClient.clusterAddSlots(SLOT),
+        migratingClient.clusterSetSlot(SLOT, 'NODE', importing.id),
+        importingClient.clusterSetSlot(SLOT, 'NODE', importing.id)
+      ]);
+      const subscribing = cluster.sSubscribe(other, () => {});
+      await setTimeout(100);
+      socket.resume();
+      await subscribing;
+
+      for (let i = 0; i < 50 && !listener.called; i++) {
+        await cluster.sPublish('channel', 'message');
+        await setTimeout(100);
+      }
+
+      assert.ok(listener.calledWithExactly('message', 'channel'));
+    }, {
+      serverArguments: [],
+      minimumDockerVersion: [7],
+      testTimeout: 15000
+    });
+
     // Regression for #3585: during a reshard, the moved channel can reuse a
     // refresh that read the slot map before its own slot moved. Its subscribe
     // then goes to the old owner and gets MOVED, which must be retried.
