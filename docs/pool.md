@@ -64,6 +64,8 @@ try {
 Things get a little more complex with transactions. Here we are `.watch()`ing some keys. If the keys change during the transaction, a `WatchError` is thrown when `.exec()` is called:
 
 ```javascript
+import { WatchError } from 'redis';
+
 try {
   await pool.execute(async client => {
     await client.watch('key');

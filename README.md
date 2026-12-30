@@ -190,7 +190,8 @@ If you want to run commands and/or use arguments that Node Redis doesn't know ab
 ```typescript
 await client.sendCommand(["SET", "key", "value", "NX"]); // 'OK'
 
-await client.sendCommand(["HGETALL", "key"]); // ['key1', 'field1', 'key2', 'field2']
+await client.sendCommand(["HSET", "hash", "field1", "value1", "field2", "value2"]); // 2
+await client.sendCommand(["HGETALL", "hash"]); // { field1: 'value1', field2: 'value2' }
 ```
 
 _Note: the [API is different when using a cluster](https://github.com/redis/node-redis/blob/master/docs/clustering.md#unsupported-redis-commands)._
