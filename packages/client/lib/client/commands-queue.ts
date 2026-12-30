@@ -173,6 +173,8 @@ interface CommandWaitingForReply {
   /** Already rejected; a sent command keeps its read-queue place until its reply. */
   rejected?: boolean;
   channelsCounter: number | undefined;
+  /** SUNSUBSCRIBE only: its channels, empty for one without arguments. */
+  shardedUnsubscribe?: ReadonlySet<string>;
   typeMapping: TypeMapping | undefined;
 }
 
@@ -337,14 +339,18 @@ export default class RedisCommandsQueue {
     if (this.#pubSub.handleMessageReply(push)) return true;
 
     const isShardedUnsubscribe = PubSub.isShardedUnsubscribe(push);
-    if (isShardedUnsubscribe && !this.#waitingForReply.length) {
-      const channel = push[1].toString();
-      this.#onShardedChannelMoved(
-        channel,
-        this.#pubSub.removeShardedListeners(channel),
-      );
-      return true;
-    } else if (isShardedUnsubscribe || PubSub.isStatusReply(push)) {
+    if (isShardedUnsubscribe) {
+      const channel = push[1].toString(),
+        waiting = this.#waitingForReply.head?.value.shardedUnsubscribe;
+      // not a reply to the waiting command: the server dropped a channel whose slot moved
+      if (!waiting || (waiting.size && !waiting.has(channel))) {
+        const listeners = this.#pubSub.removeShardedListeners(channel);
+        if (listeners) this.#onShardedChannelMoved(channel, listeners);
+        return true;
+      }
+    }
+
+    if (isShardedUnsubscribe || PubSub.isStatusReply(push)) {
       const head = this.#waitingForReply.head!.value;
       if (
         (Number.isNaN(head.channelsCounter!) &&
@@ -721,6 +727,9 @@ export default class RedisCommandsQueue {
             }
           },
           channelsCounter: command.channelsCounter,
+          shardedUnsubscribe: command.args && PubSub.isShardedUnsubscribe(command.args as Array<Buffer>) ?
+            new Set(command.args.slice(1).map(String)) :
+            undefined,
           typeMapping: PUSH_TYPE_MAPPING,
         },
         asap,

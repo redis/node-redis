@@ -1855,4 +1855,47 @@ describe('RedisCommandsQueue', () => {
       });
     });
   });
+
+  describe('server sunsubscribe while a pub/sub command waits for its reply', () => {
+    function push(...items: Array<string | number>) {
+      return Buffer.from(
+        `>${items.length}\r\n` +
+        items.map(item => typeof item === 'number' ? `:${item}\r\n` : `$${item.length}\r\n${item}\r\n`).join('')
+      );
+    }
+
+    async function subscribedQueue(moved: Array<string>) {
+      const queue = new RedisCommandsQueue(3, null, channel => moved.push(channel), 'test-client');
+      const subscribed = queue.subscribe(PUBSUB_TYPE.SHARDED, 'a', () => {});
+      for (const _ of queue.commandsToWrite());
+      queue.decoder.write(push('ssubscribe', 'a', 1));
+      await subscribed;
+      return queue;
+    }
+
+    it('moves a channel the waiting command is not for', async () => {
+      const moved: Array<string> = [];
+      const queue = await subscribedQueue(moved);
+      const subscribed = queue.subscribe(PUBSUB_TYPE.SHARDED, 'b', () => {});
+      for (const _ of queue.commandsToWrite());
+
+      queue.decoder.write(push('sunsubscribe', 'a', 0));
+      queue.decoder.write(push('ssubscribe', 'b', 1));
+      await subscribed;
+      assert.deepStrictEqual(moved, ['a']);
+    });
+
+    it('counts it as the reply of a waiting SUNSUBSCRIBE for that channel', async () => {
+      const moved: Array<string> = [];
+      const queue = await subscribedQueue(moved);
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, 'a');
+      for (const _ of queue.commandsToWrite());
+
+      queue.decoder.write(push('sunsubscribe', 'a', 0));
+      await unsubscribed;
+      // the reply to the SUNSUBSCRIBE itself, for a channel already gone
+      queue.decoder.write(push('sunsubscribe', 'a', 0));
+      assert.deepStrictEqual(moved, []);
+    });
+  });
 });
