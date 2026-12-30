@@ -23,6 +23,34 @@ describe('VLINKS WITHSCORES', () => {
     );
   });
 
+  it('returns a plain object with numeric scores for each layer by default on RESP2', () => {
+    assert.deepEqual(
+      VLINKS_WITHSCORES.transformReply[2]([['element1', '0.5'], ['element1', '0.5', 'element2', '1']]),
+      [{ element1: 0.5 }, { element1: 0.5, element2: 1 }]
+    );
+  });
+
+  it('returns a Map with numeric scores for each layer on RESP2 when requested', () => {
+    assert.deepEqual(
+      VLINKS_WITHSCORES.transformReply[2]([['element1', '0.5'], ['element1', '0.5', 'element2', '1']], undefined, {
+        [RESP_TYPES.MAP]: Map
+      }),
+      [new Map([['element1', 0.5]]), new Map([['element1', 0.5], ['element2', 1]])]
+    );
+  });
+
+  it('preserves buffer elements and string scores in a flat array for each layer on RESP2', () => {
+    const element = Buffer.from('element1');
+    assert.deepEqual(
+      VLINKS_WITHSCORES.transformReply[2]([[element, Buffer.from('0.5')], []], undefined, {
+        [RESP_TYPES.MAP]: Array,
+        [RESP_TYPES.BLOB_STRING]: Buffer,
+        [RESP_TYPES.DOUBLE]: String
+      }),
+      [[element, '0.5'], []]
+    );
+  });
+
   testUtils.testAll(
     'vLinksWithScores',
     async client => {

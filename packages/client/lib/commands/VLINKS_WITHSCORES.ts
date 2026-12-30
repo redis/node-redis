@@ -1,32 +1,26 @@
-import { BlobStringReply, Command, DoubleReply, MapReply, NullReply, TypeMapping } from '../RESP/types';
-import { transformDoubleReply } from './generic-transformers';
+import { ArrayReply, BlobStringReply, Command, DoubleReply, MapReply, NullReply, TypeMapping } from '../RESP/types';
+import { transformDoubleReply, transformTuplesReply } from './generic-transformers';
 import VLINKS from './VLINKS';
-
 
 function transformVLinksWithScoresReply(
   reply: Array<Array<BlobStringReply>> | null,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
-  preserve?: any,
+  preserve?: unknown,
   typeMapping?: TypeMapping
-): Array<Record<string, DoubleReply>> | null {
+): Array<MapReply<BlobStringReply, DoubleReply>> | null {
   if (reply === null) return null;
 
-  const layers: Array<Record<string, DoubleReply>> = [];
-
-  for (const layer of reply) {
-    const obj: Record<string, DoubleReply> = {};
-
+  return reply.map(layer => {
     // Each layer contains alternating element names and scores
-    for (let i = 0; i < layer.length; i += 2) {
-      const element = layer[i];
-      const score = transformDoubleReply[2](layer[i + 1], preserve, typeMapping);
-      obj[element.toString()] = score;
-    }
+    const tuples = layer.map((value, i) =>
+      i % 2 === 0 ? value : transformDoubleReply[2](value, preserve, typeMapping)
+    );
 
-    layers.push(obj);
-  }
-
-  return layers;
+    return transformTuplesReply(
+      tuples as unknown as ArrayReply<BlobStringReply | DoubleReply>,
+      preserve,
+      typeMapping
+    ) as MapReply<BlobStringReply, DoubleReply>;
+  });
 }
 
 export default {
