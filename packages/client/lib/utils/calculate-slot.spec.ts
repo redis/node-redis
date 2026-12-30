@@ -85,6 +85,13 @@ describe('calculateSlot', () => {
       [Buffer.from('汉字'), 16196]
     ];
 
+    it('matches Buffer output for multi-byte UTF-8 and surrogate-pair hash tags', () => {
+      const keys = ['{café}:data', 'привет:{мир}', '日本語:{キー}', 'key:{🚀🔥}:val', 'a{汉字}b'];
+      for (const key of keys) {
+        assert.equal(calculateSlot(key), calculateSlot(Buffer.from(key)), key);
+      }
+    });
+
     it('generates the same hash as upstream for each key', () => {
       for (const [key, expectedSlot] of tests) {
         assert.equal(calculateSlot(key), expectedSlot, String(key));

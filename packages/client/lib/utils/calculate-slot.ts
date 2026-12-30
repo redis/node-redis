@@ -91,48 +91,12 @@ const lookup = [
 ];
 
 /**
- * Convert a string to a UTF8 array - faster than via buffer
- */
-function toUTF8Array(str: string): number[] {
-  let char: number;
-  let i = 0;
-  let p = 0;
-  const utf8: number[] = [];
-  const len = str.length;
-
-  for (; i < len; i++) {
-    char = str.charCodeAt(i);
-    if (char < 128) {
-      utf8[p++] = char;
-    } else if (char < 2048) {
-      utf8[p++] = (char >> 6) | 192;
-      utf8[p++] = (char & 63) | 128;
-    } else if (
-      (char & 0xfc00) === 0xd800 &&
-      i + 1 < str.length &&
-      (str.charCodeAt(i + 1) & 0xfc00) === 0xdc00
-    ) {
-      char = 0x10000 + ((char & 0x03ff) << 10) + (str.charCodeAt(++i) & 0x03ff);
-      utf8[p++] = (char >> 18) | 240;
-      utf8[p++] = ((char >> 12) & 63) | 128;
-      utf8[p++] = ((char >> 6) & 63) | 128;
-      utf8[p++] = (char & 63) | 128;
-    } else {
-      utf8[p++] = (char >> 12) | 224;
-      utf8[p++] = ((char >> 6) & 63) | 128;
-      utf8[p++] = (char & 63) | 128;
-    }
-  }
-
-  return utf8;
-}
-
-/**
  * Convert a string or Buffer into a redis slot hash.
+ *
+ * String inputs are hashed inline from UTF-16 code units to avoid allocating
+ * an intermediate UTF-8 byte array on every Redis Cluster command.
  */
 function generate(value: RedisArgument): number {
-  let char: number;
-  let i = 0;
   let start = -1;
   // Latched once an empty hash tag ("{}") is seen: Redis hashes the whole
   // key and stops looking for a tag in that case, so once `done` is set we
@@ -140,26 +104,96 @@ function generate(value: RedisArgument): number {
   let done = false;
   let result = 0;
   let resultHash = 0;
-  const utf8: ArrayLike<number> =
-    typeof value === 'string' ? toUTF8Array(value) : value;
-  const len = utf8.length;
 
-  while (i < len) {
-    char = utf8[i++];
-    if (done || start === -1) {
-      if (!done && char === 0x7b) {
-        start = i;
+  if (typeof value !== 'string') {
+    let i = 0;
+    const len = value.length;
+    while (i < len) {
+      const char = value[i++];
+      if (done || start === -1) {
+        if (!done && char === 0x7b) {
+          start = i;
+        }
+      } else if (char !== 0x7d) {
+        resultHash = lookup[(char ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+      } else if (i - 1 !== start) {
+        return resultHash & 0x3fff;
+      } else {
+        // Empty hash tag ("{}"): Redis falls back to hashing the whole key.
+        done = true;
       }
-    } else if (char !== 0x7d) {
-      resultHash = lookup[(char ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
-    } else if (i - 1 !== start) {
-      return resultHash & 0x3fff;
-    } else {
-      // Empty hash tag ("{}"): Redis falls back to hashing the whole key.
-      done = true;
+
+      result = lookup[(char ^ (result >> 8)) & 0xff] ^ (result << 8);
     }
 
-    result = lookup[(char ^ (result >> 8)) & 0xff] ^ (result << 8);
+    return result & 0x3fff;
+  }
+
+  let bytePos = 0;
+  const len = value.length;
+  for (let i = 0; i < len; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 128) {
+      bytePos++;
+      if (done || start === -1) {
+        if (!done && code === 0x7b) {
+          start = bytePos;
+        }
+      } else if (code !== 0x7d) {
+        resultHash = lookup[(code ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+      } else if (bytePos - 1 !== start) {
+        return resultHash & 0x3fff;
+      } else {
+        // Empty hash tag ("{}"): Redis falls back to hashing the whole key.
+        done = true;
+      }
+
+      result = lookup[(code ^ (result >> 8)) & 0xff] ^ (result << 8);
+    } else if (code < 2048) {
+      const b0 = (code >> 6) | 192;
+      const b1 = (code & 63) | 128;
+      result = lookup[(b0 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      result = lookup[(b1 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      if (!done && start !== -1) {
+        resultHash = lookup[(b0 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+        resultHash = lookup[(b1 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+      }
+      bytePos += 2;
+    } else if (
+      (code & 0xfc00) === 0xd800 &&
+      i + 1 < len &&
+      (value.charCodeAt(i + 1) & 0xfc00) === 0xdc00
+    ) {
+      const cp = 0x10000 + ((code & 0x03ff) << 10) + (value.charCodeAt(++i) & 0x03ff);
+      const b0 = (cp >> 18) | 240;
+      const b1 = ((cp >> 12) & 63) | 128;
+      const b2 = ((cp >> 6) & 63) | 128;
+      const b3 = (cp & 63) | 128;
+      result = lookup[(b0 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      result = lookup[(b1 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      result = lookup[(b2 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      result = lookup[(b3 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      if (!done && start !== -1) {
+        resultHash = lookup[(b0 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+        resultHash = lookup[(b1 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+        resultHash = lookup[(b2 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+        resultHash = lookup[(b3 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+      }
+      bytePos += 4;
+    } else {
+      const b0 = (code >> 12) | 224;
+      const b1 = ((code >> 6) & 63) | 128;
+      const b2 = (code & 63) | 128;
+      result = lookup[(b0 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      result = lookup[(b1 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      result = lookup[(b2 ^ (result >> 8)) & 0xff] ^ (result << 8);
+      if (!done && start !== -1) {
+        resultHash = lookup[(b0 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+        resultHash = lookup[(b1 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+        resultHash = lookup[(b2 ^ (resultHash >> 8)) & 0xff] ^ (resultHash << 8);
+      }
+      bytePos += 3;
+    }
   }
 
   return result & 0x3fff;
