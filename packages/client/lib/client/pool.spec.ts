@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { once } from 'node:events';
-import { spy, stub, type SinonStub } from 'sinon';
+import { spy, stub, useFakeTimers, type SinonStub } from 'sinon';
 import testUtils, { GLOBAL, blockSetImmediate } from '../test-utils';
 import { RESP_TYPES } from '../RESP/decoder';
 import { RedisClientPool } from './pool';
@@ -917,6 +917,42 @@ describe('RedisClientPool', () => {
     {
       ...GLOBAL.SERVERS.OPEN,
       poolOptions: { minimum: 1, maximum: 1, acquireTimeout: 50 },
+    }
+  );
+
+  testUtils.testWithClientPool(
+    'uses the default minimum, maximum and cleanupDelay when they are undefined',
+    async pool => {
+      assert.equal(pool.totalClients, 1);
+
+      // The inner task needs a second client, because the outer one holds the first.
+      await pool.execute(() => pool.execute(client => client.ping()));
+
+      await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(pool.totalClients, 2);
+    },
+    {
+      ...GLOBAL.SERVERS.OPEN,
+      poolOptions: { minimum: undefined, maximum: undefined, acquireTimeout: 500, cleanupDelay: undefined }
+    }
+  );
+
+  testUtils.testWithClientPool(
+    'uses the default acquireTimeout when it is undefined',
+    async pool => {
+      const clock = useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let release!: () => void;
+      const holder = pool.execute(() => new Promise<void>(resolve => { release = resolve; }));
+      const waiter = assert.rejects(pool.execute(async () => {}), TimeoutError);
+
+      clock.tick(3000);
+      clock.restore();
+      release();
+      await Promise.all([waiter, holder]);
+    },
+    {
+      ...GLOBAL.SERVERS.OPEN,
+      poolOptions: { minimum: 1, maximum: 1, acquireTimeout: undefined }
     }
   );
 
