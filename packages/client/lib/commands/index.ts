@@ -307,7 +307,6 @@ import SETRANGE from './SETRANGE';
 import SEXPIRE from './SEXPIRE';
 import SEXPIREAT from './SEXPIREAT';
 import SEXPIRETIME from './SEXPIRETIME';
-import SHUTDOWN from './SHUTDOWN';
 import SINTER from './SINTER';
 import SINTERCARD from './SINTERCARD';
 import SINTERSTORE from './SINTERSTORE';
@@ -4632,20 +4631,6 @@ export default {
    * @see https://redis.io/commands/sexpiretime/
    */
   sExpireTime: SEXPIRETIME,
-  /**
-   * Constructs the SHUTDOWN command
-   *
-   * @param options - Options for the SHUTDOWN command
-   * @see https://redis.io/commands/shutdown/
-   */
-  SHUTDOWN,
-  /**
-   * Constructs the SHUTDOWN command
-   *
-   * @param options - Options for the SHUTDOWN command
-   * @see https://redis.io/commands/shutdown/
-   */
-  shutdown: SHUTDOWN,
   /**
    * Constructs the SINTER command
    *
