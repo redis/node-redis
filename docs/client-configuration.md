@@ -43,6 +43,8 @@ When the socket closes unexpectedly (without calling `.quit()`/`.disconnect()`),
 By default the strategy uses exponential backoff, but it can be overwritten like so:
 
 ```javascript
+import { createClient, SocketTimeoutError } from 'redis';
+
 createClient({
   socket: {
     reconnectStrategy: (retries, cause) => {

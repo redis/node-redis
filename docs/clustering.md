@@ -64,7 +64,8 @@ When clustering, `sendCommand` takes 3 arguments to help with routing to the cor
 ```javascript
 await cluster.sendCommand("key", false, ["SET", "key", "value", "NX"]); // 'OK'
 
-await cluster.sendCommand("key", true, ["HGETALL", "key"]); // ['key1', 'field1', 'key2', 'field2']
+await cluster.sendCommand("hash", false, ["HSET", "hash", "field1", "value1", "field2", "value2"]); // 2
+await cluster.sendCommand("hash", true, ["HGETALL", "hash"]); // { field1: 'value1', field2: 'value2' }
 ```
 
 ## Root nodes vs. defaults
@@ -175,11 +176,20 @@ The Node Redis Cluster class extends Node.js’s EventEmitter and emits the foll
 
 ### Commands that operate on Redis Keys
 
-Commands such as `GET`, `SET`, etc. are routed by the first key specified. For example `MGET 1 2 3` will be routed by the key `1`.
+Commands such as `GET`, `SET`, etc. are routed by the first key specified. `MGET`, `MSET`, `DEL`, `EXISTS`, `TOUCH` and `UNLINK` can take keys from different slots: the client sends one command per slot and combines the replies. For example, `MGET 1 2 3` is split into three commands, and the values are returned in the order of the keys. A split command is not atomic: if one part fails, the others may still have run.
 
 ### [Server Commands](https://redis.io/commands#server)
 
-Admin commands such as `MEMORY STATS`, `FLUSHALL`, etc. are not attached to the cluster, and must be executed on a specific node via `.getSlotMaster()`.
+Some admin commands, such as `FLUSHALL` and `DBSIZE`, run on every master and return a single reply (for `DBSIZE`, the total number of keys). Others, such as `MEMORY STATS`, are sent to a random node. To run a command on a specific node, get its client with `.nodeClient()`. For example, to get the memory stats of each node in `cluster.masters`:
+
+```javascript
+const stats = await Promise.all(
+  cluster.masters.map(async master => {
+    const nodeClient = await cluster.nodeClient(master);
+    return nodeClient.memoryStats();
+  })
+);
+```
 
 ### Scanning the keyspace
 
@@ -202,7 +212,7 @@ const value = await nodeClient.get(key);
 const reply = await nodeClient
   .multi()
   .set(key, calculateNewValue(value)) // application logic
-  .exec(); // `null` if `key` changed since `WATCH`, retry in that case
+  .exec(); // throws `WatchError` if `key` changed since `WATCH`, retry in that case
 ```
 
 All keys touched in the transaction must hash to the same slot. Pass `true` as the second argument (`getNodeClientForKey(key, true)`) to allow a replica for read-only use.
