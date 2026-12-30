@@ -751,7 +751,10 @@ export default class RedisCommandsQueue {
           shardedUnsubscribeChannels: PubSub.isShardedUnsubscribe(args) ?
             Number.isNaN(command.channelsCounter) ?
               null :
-              new Set(args.slice(1).map(arg => arg.toString())) :
+              // Redis echoes the UTF-8 encoded channel, not necessarily the original JS string.
+              new Set(args.slice(1).map(arg =>
+                typeof arg === 'string' ? Buffer.from(arg).toString() : arg.toString()
+              )) :
             undefined,
           typeMapping: PUSH_TYPE_MAPPING,
         },

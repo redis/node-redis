@@ -1550,6 +1550,31 @@ describe('RedisCommandsQueue', () => {
       assert.deepStrictEqual(moved, []);
     });
 
+    it('matches sharded unsubscribe acknowledgements using UTF-8 wire encoding', async () => {
+      const { queue, moved } = createQueue();
+      const unsubscribed = queue.unsubscribe(PUBSUB_TYPE.SHARDED, ['\ud800', 'normal', '\udc00', '🎉']);
+      assert.ok(unsubscribed);
+      const ping = queue.addCommand(['PING']);
+      const written = [...queue.commandsToWrite()].flat().map(arg => typeof arg === 'string' ? Buffer.from(arg).toString() : arg.toString()).join('');
+      assert.ok(written.includes('$3\r\n\ufffd\r\n'));
+
+      let resolved = false;
+      void unsubscribed.then(() => { resolved = true; });
+      queue.decoder.write(push('sunsubscribe', '\ufffd', 0));
+      queue.decoder.write(push('sunsubscribe', 'normal', 0));
+      queue.decoder.write(push('sunsubscribe', '\ufffd', 0));
+      await Promise.resolve();
+      assert.strictEqual(resolved, false);
+
+      queue.decoder.write(push('sunsubscribe', '🎉', 0));
+      await Promise.resolve();
+      assert.strictEqual(resolved, true);
+      queue.decoder.write(Buffer.from('+PONG\r\n'));
+      assert.strictEqual(await ping, 'PONG');
+      assert.strictEqual(await unsubscribed, undefined);
+      assert.deepStrictEqual(moved, []);
+    });
+
     it('ignores a sunsubscribe for a channel with no listeners', () => {
       const { queue, moved } = createQueue();
       queue.decoder.write(push('sunsubscribe', 'ghost', 0));
