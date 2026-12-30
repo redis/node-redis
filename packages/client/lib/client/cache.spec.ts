@@ -102,6 +102,25 @@ describe("Client Side Cache", () => {
         [[a.toString('latin1'), ['get_a']]]
       );
     });
+
+    it('indexes ASCII, non-ASCII and Buffer keys the way push invalidations arrive', () => {
+      for (const key of ['user:1', 'us\u00e9r:1', '\u65e5\u672c', Buffer.from('us\u00e9r:1'), Buffer.from([0xff, 0x00])]) {
+        const cache = new BasicClientSideCache(),
+          wire = Buffer.from(key as never, 'utf8');
+
+        setEntry(cache, 'get_key', [key, 'other']);
+
+        assert.deepEqual(keyIndex(cache), new Map([
+          [wire.toString('latin1'), ['get_key']],
+          ['other', ['get_key']]
+        ]));
+
+        cache.invalidate(wire);
+
+        assert.equal(cache.has('get_key'), false);
+        assert.deepEqual(keyIndex(cache), new Map());
+      }
+    });
   });
 
   describe('cache keys', () => {
