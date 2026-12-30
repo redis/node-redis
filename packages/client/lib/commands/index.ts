@@ -275,6 +275,7 @@ import PUBSUB_SHARDNUMSUB from './PUBSUB_SHARDNUMSUB';
 import PUBSUB_SHARDCHANNELS from './PUBSUB_SHARDCHANNELS';
 import RANDOMKEY from './RANDOMKEY';
 import READONLY from './READONLY';
+import READWRITE from './READWRITE';
 import RENAME from './RENAME';
 import RENAMENX from './RENAMENX';
 import REPLICAOF from './REPLICAOF';
@@ -4124,6 +4125,18 @@ export default {
    * @see https://redis.io/commands/readonly/
    */
   readonly: READONLY,
+  /**
+   * Constructs the READWRITE command
+   *
+   * @see https://redis.io/commands/readwrite/
+   */
+  READWRITE,
+  /**
+   * Constructs the READWRITE command
+   *
+   * @see https://redis.io/commands/readwrite/
+   */
+  readwrite: READWRITE,
   /**
    * Constructs the RENAME command
    *
