@@ -4,10 +4,6 @@ import net, { type AddressInfo, type Socket } from 'node:net';
 import { RespVersions } from '../RESP/types';
 import { RedisSentinelInternal } from './index';
 
-/**
- * A master that predates RESP3: it rejects HELLO and speaks RESP2 only.
- * Records the name of every command it receives.
- */
 async function createResp2OnlyMaster() {
   const commands: Array<string> = [];
   const sockets = new Set<Socket>();
