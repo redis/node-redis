@@ -336,6 +336,10 @@ export class RedisClientPool<
       ...RedisClientPool.#DEFAULTS,
       ...options
     };
+    this.#options.minimum ??= RedisClientPool.#DEFAULTS.minimum;
+    this.#options.maximum ??= RedisClientPool.#DEFAULTS.maximum;
+    this.#options.acquireTimeout ??= RedisClientPool.#DEFAULTS.acquireTimeout;
+    this.#options.cleanupDelay ??= RedisClientPool.#DEFAULTS.cleanupDelay;
     if (options?.clientSideCache) {
       if (clientOptions === undefined) {
         clientOptions = {};
