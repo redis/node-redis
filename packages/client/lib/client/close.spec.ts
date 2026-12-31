@@ -118,6 +118,105 @@ describe('Client close', () => {
     }
   });
 
+  for (const shutdown of ['close', 'quit'] as const) {
+    it(`settles ${shutdown}() and rejects queued commands when called while waiting to reconnect`, async () => {
+      const transport = new net.Socket();
+      const refused = new net.Socket();
+      const createConnection = stub(net, 'createConnection').returns(refused);
+      createConnection.onFirstCall().returns(transport);
+      const client = RedisClient.create({
+        RESP: 2,
+        disableClientInfo: true,
+        socket: { reconnectStrategy: 20 },
+        commandOptions: { timeout: undefined }
+      }).on('error', () => {});
+      let ends = 0;
+      client.on('end', () => ends++);
+
+      try {
+        const connecting = client.connect();
+        transport.emit('connect');
+        await connecting;
+
+        transport.emit('error', new Error('Connection lost'));
+        const connectionRefused = new Error('Connection refused');
+        refused.emit('error', connectionRefused);
+        await new Promise<void>(resolve => setImmediate(resolve));
+
+        const command = assert.rejects(client.ping(), connectionRefused);
+        const closing = client[shutdown]().catch(() => {});
+        const settled = await Promise.race([
+          Promise.all([command, closing]).then(() => true),
+          new Promise<false>(resolve => setTimeout(resolve, 500, false))
+        ]);
+
+        assert.equal(settled, true, `${shutdown}() must settle`);
+        assert.equal(createConnection.callCount, 2, 'a closing client must not retry');
+        assert.equal(client.isOpen, false);
+        assert.equal(ends, 1);
+      } finally {
+        client.destroy();
+        transport.destroy();
+        refused.destroy();
+        createConnection.restore();
+      }
+    });
+  }
+
+  it('does not let a reconnect from before connect() end the new connection', async () => {
+    const lost = new net.Socket();
+    const refused = new net.Socket();
+    const replacement = new net.Socket();
+    let replyToPing!: () => void;
+    const pingWritten = new Promise<void>(resolve => {
+      stub(replacement, 'write').callsFake((() => {
+        replyToPing = () => replacement.emit('data', Buffer.from('+PONG\r\n'));
+        resolve();
+        return true;
+      }) as typeof replacement.write);
+    });
+    const createConnection = stub(net, 'createConnection').returns(replacement);
+    createConnection.onFirstCall().returns(lost);
+    createConnection.onSecondCall().returns(refused);
+    const client = RedisClient.create({
+      RESP: 2,
+      disableClientInfo: true,
+      socket: { reconnectStrategy: 20 },
+      commandOptions: { timeout: undefined }
+    }).on('error', () => {});
+
+    try {
+      const connecting = client.connect();
+      lost.emit('connect');
+      await connecting;
+
+      lost.emit('error', new Error('Connection lost'));
+      refused.emit('error', new Error('Connection refused'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const command = client.ping();
+      command.catch(() => {});
+      const firstClose = client.close();
+
+      const reconnecting = client.connect();
+      replacement.emit('connect');
+      await reconnecting;
+      await pingWritten;
+      const secondClose = client.close();
+
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.equal(replacement.destroyed, false, 'the new connection must keep draining');
+      replyToPing();
+      assert.equal(await command, 'PONG');
+      await Promise.all([firstClose, secondClose]);
+    } finally {
+      client.destroy();
+      lost.destroy();
+      refused.destroy();
+      replacement.destroy();
+      createConnection.restore();
+    }
+  });
+
   for (const shutdown of ['destroy', 'close'] as const) {
     it(`does not reconnect after ${shutdown} in the reconnecting callback`, async () => {
       const transport = new net.Socket();
