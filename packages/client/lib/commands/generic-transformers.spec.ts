@@ -455,6 +455,21 @@ describe('Generic Transformers', () => {
     });
 
     describe('transformGeoMembersWithReply', () => {
+        it('preserves whole member names without WITH options', () => {
+            assert.deepEqual(
+                transformGeoMembersWithReply(['Palermo', 'Catania', ''] as unknown as BlobStringReply[], []),
+                [{ member: 'Palermo' }, { member: 'Catania' }, { member: '' }]
+            );
+        });
+
+        it('preserves binary members without WITH options', () => {
+            const member = Buffer.from([0xff, 0x00, 0x61]);
+            assert.deepEqual(
+                transformGeoMembersWithReply([member] as unknown as BlobStringReply[], []),
+                [{ member }]
+            );
+        });
+
         it('DISTANCE', () => {
             assert.deepEqual(
                 transformGeoMembersWithReply([
