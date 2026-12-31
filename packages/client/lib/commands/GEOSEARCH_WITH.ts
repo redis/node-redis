@@ -2,7 +2,7 @@ import { CommandParser } from '../client/parser';
 import { RedisArgument, ArrayReply, TuplesReply, BlobStringReply, NumberReply, DoubleReply, UnwrapReply, Command, TypeMapping } from '../RESP/types';
 import { RESP_TYPES } from '../RESP/decoder';
 import GEOSEARCH, { GeoSearchBy, GeoSearchFrom, GeoSearchOptions } from './GEOSEARCH';
-import { transformDoubleReply } from './generic-transformers';
+import { isArrayReply, transformDoubleReply } from './generic-transformers';
 
 export const GEO_REPLY_WITH = {
   DISTANCE: 'WITHDIST',
@@ -37,7 +37,7 @@ export default {
   },
   transformReply(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- heterogeneous tuple variance marker
-    reply: UnwrapReply<ArrayReply<TuplesReply<[BlobStringReply, ...Array<any>]>>>,
+    reply: UnwrapReply<ArrayReply<BlobStringReply | TuplesReply<[BlobStringReply, ...Array<any>]>>>,
     replyWith: Array<GeoReplyWith>,
     typeMapping?: TypeMapping
   ) {
@@ -61,7 +61,12 @@ export default {
       return value as unknown as DoubleReply;
     };
 
-    return reply.map(raw => {
+    return reply.map((raw): GeoReplyWithMember => {
+      // Without WITH options Redis returns the member directly.
+      if (!isArrayReply(raw)) {
+        return { member: raw };
+      }
+
       const unwrapped = raw as unknown as UnwrapReply<typeof raw>;
 
       const item: GeoReplyWithMember = {
