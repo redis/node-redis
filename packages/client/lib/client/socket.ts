@@ -151,6 +151,10 @@ export default class RedisSocket extends EventEmitter {
   // Bumped on every teardown, so a pending connect attempt can tell it was torn down
   #teardownEpoch = 0;
 
+  // Bumped by every connect(), so that an attempt left over from before it can tell
+  // that the connection is not its own anymore.
+  #connectEpoch = 0;
+
   get socketEpoch() {
     return this.#socketEpoch;
   }
@@ -310,12 +314,14 @@ export default class RedisSocket extends EventEmitter {
     }
 
     this.#isOpen = true;
+    this.#connectEpoch++;
     return this.#connect();
   }
 
   // `handoff` is an already open connection for the first attempt to use.
   async #connect(retries = 0, handoff?: PendingConnection): Promise<void> {
     const teardownEpoch = this.#teardownEpoch;
+    const connectEpoch = this.#connectEpoch;
     // Set when the attempt is already ended: by the reconnect strategy, or by a
     // failed socket (#onSocketError emits `end` for a closing client).
     let ended = false;
@@ -329,7 +335,12 @@ export default class RedisSocket extends EventEmitter {
       // A client that close() or QUIT is draining does not retry, so nothing would
       // settle the drain anymore: end it as #onSocketError does, unless something
       // else already did.
-      if (!this.#isOpen && !ended && this.#teardownEpoch === teardownEpoch) {
+      if (
+        !this.#isOpen &&
+        !ended &&
+        this.#teardownEpoch === teardownEpoch &&
+        this.#connectEpoch === connectEpoch
+      ) {
         this.#emitError(err as Error);
         this.destroySocket();
       }
