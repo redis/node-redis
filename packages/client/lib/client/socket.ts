@@ -315,11 +315,29 @@ export default class RedisSocket extends EventEmitter {
 
   // `handoff` is an already open connection for the first attempt to use.
   async #connect(retries = 0, handoff?: PendingConnection): Promise<void> {
+    const teardownEpoch = this.#teardownEpoch;
+    // Set when the attempt is already ended: by the reconnect strategy, or by a
+    // failed socket (#onSocketError emits `end` for a closing client).
+    let ended = false;
+    const onEnded = () => { ended = true; };
+    this.once('terminated', onEnded).once('end', onEnded);
+
     this.#connecting++;
     try {
       await this.#connectLoop(retries, handoff);
+    } catch (err) {
+      // A client that close() or QUIT is draining does not retry, so nothing would
+      // settle the drain anymore: end it as #onSocketError does, unless something
+      // else already did.
+      if (!this.#isOpen && !ended && this.#teardownEpoch === teardownEpoch) {
+        this.#emitError(err as Error);
+        this.destroySocket();
+      }
+      throw err;
     } finally {
       this.#connecting--;
+      this.off('terminated', onEnded);
+      this.off('end', onEnded);
     }
   }
 
@@ -523,7 +541,6 @@ export default class RedisSocket extends EventEmitter {
       throw new TypeError('Not a connection from openHandoff()');
     }
 
-    const teardownEpoch = this.#teardownEpoch;
     const wasReady = this.#isReady;
     const old = this.#socket;
     this.#isReady = false;
@@ -546,12 +563,6 @@ export default class RedisSocket extends EventEmitter {
       connection.socket.ref();
     }
 
-    // Set when the attempt is already ended: by the reconnect strategy, or by a
-    // failed socket (#onSocketError emits `end` for a closing client).
-    let ended = false;
-    const onEnded = () => { ended = true; };
-    this.once('terminated', onEnded).once('end', onEnded);
-
     return new Promise<void>((resolve, reject) => {
       const settle = (err?: Error) => {
         this.off('ready', onReady);
@@ -562,19 +573,7 @@ export default class RedisSocket extends EventEmitter {
       const onError = (err: Error) => settle(err);
       this.once('ready', onReady).once('error', onError);
 
-      this.#connect(0, connection).catch(err => {
-        // A client that close() or QUIT is draining does not retry, so a handshake
-        // that failed on a live socket would leave it open forever: end it as
-        // #onSocketError does, unless something else already did.
-        if (!this.#isOpen && !ended && this.#teardownEpoch === teardownEpoch) {
-          this.#emitError(err);
-          this.destroySocket();
-        }
-        settle(err);
-      }).finally(() => {
-        this.off('terminated', onEnded);
-        this.off('end', onEnded);
-      });
+      this.#connect(0, connection).catch(settle);
     });
   }
 
