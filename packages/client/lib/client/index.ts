@@ -650,6 +650,8 @@ export default class RedisClient<
   // in-flight commands. Cleared when a handshake writes, on `ready`, or when the
   // connection fails.
   #paused = false;
+  // whether the address in `#options` comes from a url, also if a duplicate inherited it
+  #addressFromUrl = false;
   #clientIdentity: ClientIdentity;
   #registered = false;
 
@@ -1296,14 +1298,52 @@ export default class RedisClient<
     _RESP extends RespVersions = RESP,
     _TYPE_MAPPING extends TypeMapping = TYPE_MAPPING
   >(overrides?: Partial<RedisClientOptions<_M, _F, _S, _RESP, _TYPE_MAPPING>>) {
-    return new (Object.getPrototypeOf(this).constructor)({
-      ...this._self.#options,
-      // The options spread only carries the registry if the user originally passed one —
-      // inject the live instance explicitly: a duplicate SHARES the parent's registrations.
-      himportRegistry: this._self.#himportRegistry,
-      commandOptions: this._commandOptions,
-      ...overrides
-    }) as RedisClientType<_M, _F, _S, _RESP, _TYPE_MAPPING>;
+    // `#options` already holds the values that `url` resolved to. Passing `url` again
+    // would parse it after the overrides and replace them.
+    const { url, ...inherited } = this._self.#options,
+      addressFromUrl = !overrides?.url && (!!url || this._self.#addressFromUrl),
+      options = {
+        ...inherited,
+        // The options spread only carries the registry if the user originally passed one —
+        // inject the live instance explicitly: a duplicate SHARES the parent's registrations.
+        himportRegistry: this._self.#himportRegistry,
+        commandOptions: this._commandOptions,
+        ...overrides
+      };
+
+    if (addressFromUrl) {
+      // what the overrides leave out still comes from the url
+      options.socket = RedisClient.#overrideAddress(inherited.socket, overrides?.socket);
+      options.database = overrides?.database ?? inherited.database;
+    }
+
+    // `credentialsProvider` wins over `username` and `password`
+    if ((overrides?.username || overrides?.password) && !overrides.credentialsProvider) {
+      options.credentialsProvider = undefined;
+    }
+
+    const duplicate = new (Object.getPrototypeOf(this).constructor)(options);
+    duplicate._self.#addressFromUrl = addressFromUrl;
+    return duplicate as RedisClientType<_M, _F, _S, _RESP, _TYPE_MAPPING>;
+  }
+
+  static #overrideAddress(address?: RedisSocketOptions, overrides?: RedisSocketOptions): RedisSocketOptions | undefined {
+    if (!overrides) return address;
+
+    type Address = { host?: string, port?: number, path?: string, tls?: boolean };
+    const { host, port, path, tls } = (address ?? {}) as Address,
+      override = overrides as Address;
+
+    // a unix socket and a host replace each other
+    if (override.path) return overrides;
+
+    return {
+      ...overrides,
+      ...(path && !override.host && !override.port ?
+        { path } :
+        { host: override.host ?? host, port: override.port ?? port }),
+      tls: override.tls ?? tls
+    } as RedisSocketOptions;
   }
 
   async connect() {
