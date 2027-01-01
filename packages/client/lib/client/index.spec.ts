@@ -508,6 +508,47 @@ describe('Client', () => {
         false
       );
     });
+
+    it('should not change the options it was given', () => {
+      const options = {
+        url: 'rediss://user:secret@localhost:6380/1',
+        socket: { connectTimeout: 1000 }
+      };
+      RedisClient.parseOptions(options);
+      assert.deepEqual(options, {
+        url: 'rediss://user:secret@localhost:6380/1',
+        socket: { connectTimeout: 1000 }
+      });
+    });
+  });
+
+  describe('options', () => {
+    it('every client keeps the address in its own url when they share `socket`', () => {
+      const socket = { connectTimeout: 1000 },
+        first = RedisClient.create({ url: 'rediss://first:6380', socket }),
+        second = RedisClient.create({ url: 'redis://second', socket });
+
+      assert.deepEqual(first.options.socket, { connectTimeout: 1000, host: 'first', port: 6380, tls: true });
+      // no port: 6379, not the port of the first client
+      assert.deepEqual(second.options.socket, { connectTimeout: 1000, host: 'second', tls: false });
+    });
+
+    it('options can be frozen', () => {
+      const options = Object.freeze({
+        url: 'redis://user:secret@localhost:6379/1',
+        socket: Object.freeze({ connectTimeout: 1000 })
+      });
+      assert.doesNotThrow(() => RedisClient.create(options));
+    });
+
+    it('a password changed in `client.options` is used for the next connection', async () => {
+      const client = RedisClient.create({ url: 'redis://localhost', username: 'user', password: 'old' });
+      client.options.password = 'new';
+
+      const { credentialsProvider } = client.options;
+      assert.ok(credentialsProvider?.type === 'async-credentials-provider');
+      assert.deepEqual(await credentialsProvider.credentials(), { username: 'user', password: 'new' });
+    });
   });
 
   describe('authentication', () => {

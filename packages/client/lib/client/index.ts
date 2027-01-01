@@ -493,10 +493,10 @@ export default class RedisClient<
         if (options.socket.tls !== undefined && options.socket.tls !== parsed.socket.tls) {
           throw new TypeError(`tls socket option is set to ${options.socket.tls} which is mismatch with protocol or the URL ${options.url} passed`)
         }
-        parsed.socket = Object.assign(options.socket, parsed.socket);
+        parsed.socket = { ...options.socket, ...parsed.socket };
       }
 
-      Object.assign(options, parsed);
+      return { ...options, ...parsed };
     }
     return options;
   }
@@ -861,7 +861,9 @@ export default class RedisClient<
     }
   }
 
-  #initiateOptions(options: RedisClientOptions<M, F, S, RESP, TYPE_MAPPING> = {}): RedisClientOptions<M, F, S, RESP, TYPE_MAPPING> {
+  #initiateOptions(clientOptions?: RedisClientOptions<M, F, S, RESP, TYPE_MAPPING>): RedisClientOptions<M, F, S, RESP, TYPE_MAPPING> {
+    // The caller may use its options for another client too, so fill in a copy
+    const options = { ...clientOptions };
 
     // Convert username/password to credentialsProvider if no credentialsProvider is already in place
     if (!options.credentialsProvider && (options.username || options.password)) {
@@ -890,7 +892,8 @@ export default class RedisClient<
       if (parsedOptions.database || parsedOptions.database === 0) {
         this._self.#selectedDB = parsedOptions.database;
       }
-      return parsedOptions;
+      // `credentials` above reads from this object
+      return Object.assign(options, parsedOptions);
     }
 
     return options;

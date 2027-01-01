@@ -419,6 +419,25 @@ describe('RedisClusterSlots', () => {
       };
     }
 
+    it('does not change the root node options it was given', async () => {
+      const server = await startFakeNode();
+      const rootNode = { socket: { host: '127.0.0.1', port: server.port } };
+      const slots = new RedisClusterSlots({
+        rootNodes: [rootNode],
+        RESP: 2
+      }, () => true, 'test-cluster');
+
+      try {
+        await slots.connect();
+        // for example, a `reconnectStrategy: false` left here would stop another client
+        // made from the same options from reconnecting
+        assert.deepEqual(rootNode, { socket: { host: '127.0.0.1', port: server.port } });
+      } finally {
+        slots.destroy();
+        await server.close();
+      }
+    });
+
     it('replaces a node client whose reconnectStrategy gave up after it connected', async () => {
       const server = await startFakeNode();
       // reconnectStrategy: false makes the dropped connection terminal, as a
