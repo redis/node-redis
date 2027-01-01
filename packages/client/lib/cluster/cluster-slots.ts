@@ -840,9 +840,9 @@ export default class RedisClusterSlots<
   }
 
   async #getShards(rootNode: RedisClusterClientOptions) {
-    const options = this.#clientOptionsDefaults(rootNode)!;
-    options.socket ??= {};
-    options.socket.reconnectStrategy = false;
+    // These can be the caller's own objects, so change copies of them
+    const options = { ...this.#clientOptionsDefaults(rootNode) };
+    options.socket = { ...options.socket, reconnectStrategy: false };
     options.RESP = this.#options.RESP;
     options.commandOptions = undefined;
     options.maintNotifications = 'disabled';

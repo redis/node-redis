@@ -178,6 +178,24 @@ describe('RedisClientPool', () => {
     });
   });
 
+  testUtils.testWithClient('client side cache is not shared with other clients made from the same options', async client => {
+    const pool = client.createPool({ clientSideCache: { ttl: 0, maxEntries: 0 } }),
+      other = client.duplicate({ database: 1 });
+    await Promise.all([pool.connect(), other.connect()]);
+
+    try {
+      await pool.set('key', 'database 0');
+      await other.set('key', 'database 1');
+
+      // the pool caches its reply
+      assert.equal(await pool.get('key'), 'database 0');
+      assert.equal(await other.get('key'), 'database 1');
+    } finally {
+      pool.destroy();
+      other.destroy();
+    }
+  }, GLOBAL.SERVERS.OPEN);
+
   testUtils.testWithClientPool('close', async pool => {
     assert.equal(pool.isOpen, true, 'pool should be open before close');
     await pool.close();

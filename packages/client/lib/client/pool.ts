@@ -337,9 +337,8 @@ export class RedisClientPool<
       ...options
     };
     if (options?.clientSideCache) {
-      if (clientOptions === undefined) {
-        clientOptions = {};
-      }
+      // The caller may use its options for another client or pool, which must not share this cache
+      clientOptions = { ...clientOptions };
 
       if (options.clientSideCache instanceof PooledClientSideCacheProvider) {
         this.#clientSideCache = clientOptions.clientSideCache = options.clientSideCache;
