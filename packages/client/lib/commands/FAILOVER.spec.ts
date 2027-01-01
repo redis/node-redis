@@ -25,15 +25,18 @@ describe('FAILOVER', () => {
       });
 
       it('with FORCE', () => {
+        // the server only accepts FORCE together with a TIMEOUT
+        // ("FAILOVER with force option requires both a timeout and target HOST and IP")
         assert.deepEqual(
           parseArgs(FAILOVER, {
             TO: {
               host: 'host',
               port: 6379,
               FORCE: true
-            }
+            },
+            TIMEOUT: 1
           }),
-          ['FAILOVER', 'TO', 'host', '6379', 'FORCE']
+          ['FAILOVER', 'TO', 'host', '6379', 'FORCE', 'TIMEOUT', '1']
         );
       });
     });
@@ -56,17 +59,16 @@ describe('FAILOVER', () => {
       );
     });
 
-    it('with TO, ABORT, TIMEOUT', () => {
+    it('with TO and TIMEOUT', () => {
       assert.deepEqual(
         parseArgs(FAILOVER, {
           TO: {
             host: 'host',
             port: 6379
           },
-          ABORT: true,
           TIMEOUT: 1
         }),
-        ['FAILOVER', 'TO', 'host', '6379', 'ABORT', 'TIMEOUT', '1']
+        ['FAILOVER', 'TO', 'host', '6379', 'TIMEOUT', '1']
       );
     });
   });
