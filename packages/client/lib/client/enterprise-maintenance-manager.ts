@@ -105,9 +105,9 @@ export default class EnterpriseMaintenanceManager {
   > {
     if (options.maintNotifications === "disabled") return;
 
-    const host = options.url
-      ? new URL(options.url).hostname
-      : (options.socket as RedisTcpSocketOptions | undefined)?.host;
+    // The client has already parsed `url` into `socket`. Do not parse it again:
+    // `new URL` throws on unix:// URLs with credentials.
+    const host = (options.socket as RedisTcpSocketOptions | undefined)?.host;
 
     if (!host) return;
 
