@@ -52,6 +52,29 @@ describe("EnterpriseMaintenanceManager does not prevent proper options parsing",
       await assert.rejects(client.connect);
     });
   });
+
+  it("should skip the handshake command for a unix:// url with credentials", async () => {
+    const client = createClient({
+      url: "unix://user:secret@/tmp/redis.sock",
+    });
+    assert.equal(client.options.maintNotifications, "auto");
+    assert.equal(
+      await EnterpriseMaintenanceManager.getHandshakeCommand(client.options, "client-id"),
+      undefined,
+    );
+  });
+
+  it("should take the endpoint type from the host in the url", async () => {
+    for (const [url, type] of [
+      ["redis://user:secret@10.0.0.1:6379", "internal-ip"],
+      ["rediss://user:secret@8.8.8.8:6379", "external-fqdn"],
+      ["redis://[::1]:6379", "internal-ip"],
+    ]) {
+      const client = createClient({ url });
+      const command = await EnterpriseMaintenanceManager.getHandshakeCommand(client.options, "client-id");
+      assert.equal(command?.cmd.at(-1), type, url);
+    }
+  });
 });
 
 /**
