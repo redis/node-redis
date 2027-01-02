@@ -1,5 +1,7 @@
 import { CommandParser } from '@redis/client/dist/lib/client/parser';
-import { RedisArgument, Command, ReplyUnion } from '@redis/client/dist/lib/RESP/types';
+import { RESP_TYPES } from '@redis/client/dist/lib/RESP/decoder';
+import { BlobStringReply, Command, DoubleReply, RedisArgument, ReplyUnion, TypeMapping } from '@redis/client/dist/lib/RESP/types';
+import { transformDoubleReply } from '@redis/client/dist/lib/commands/generic-transformers';
 import { DEFAULT_DIALECT } from '../dialect/default';
 import { getMapValue, mapLikeEntries, mapLikeValues } from './reply-transformers';
 
@@ -14,13 +16,36 @@ export interface FtSpellCheckOptions {
   DIALECT?: number;
 }
 
-function transformSpellCheckReplyResp3(rawReply: ReplyUnion): SpellCheckReply {
+function parseSpellCheckScore(score: unknown, preserve?: unknown, typeMapping?: TypeMapping): DoubleReply {
+  if (typeof score === 'number') {
+    return score as unknown as DoubleReply;
+  }
+
+  return transformDoubleReply[2](score as BlobStringReply, preserve, typeMapping);
+}
+
+function isNumericScoreToken(value: unknown): boolean {
+  if (typeof value === 'number') {
+    return !Number.isNaN(value);
+  }
+
+  const text = value instanceof Buffer
+    ? value.toString()
+    : typeof value === 'string'
+      ? value
+      : '';
+
+  return text.trim() !== '' && !Number.isNaN(Number(text));
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+function transformSpellCheckReplyResp3(rawReply: ReplyUnion, preserve?: any, typeMapping?: TypeMapping): SpellCheckReply {
   const transformed: SpellCheckReply = [];
   const results = getMapValue(rawReply, ['results', 'Results']) ?? rawReply;
 
   for (const [term, rawSuggestions] of mapLikeEntries(results)) {
     const suggestions: Array<{
-      score: number;
+      score: DoubleReply;
       suggestion: string;
     }> = [];
 
@@ -29,15 +54,22 @@ function transformSpellCheckReplyResp3(rawReply: ReplyUnion): SpellCheckReply {
         const first = rawSuggestion[0];
         const second = rawSuggestion[1];
 
-        const numericFirst = Number(first);
-        if (!Number.isNaN(numericFirst)) {
+        const firstIsScore = typeof first === 'number' && typeof second !== 'number'
+          ? true
+          : typeof second === 'number' && typeof first !== 'number'
+            ? false
+            : typeMapping?.[RESP_TYPES.MAP] === Array
+              ? false
+              : isNumericScoreToken(first);
+
+        if (firstIsScore) {
           suggestions.push({
-            score: numericFirst,
+            score: parseSpellCheckScore(first, preserve, typeMapping),
             suggestion: second.toString()
           });
         } else {
           suggestions.push({
-            score: Number(second),
+            score: parseSpellCheckScore(second, preserve, typeMapping),
             suggestion: first.toString()
           });
         }
@@ -50,7 +82,7 @@ function transformSpellCheckReplyResp3(rawReply: ReplyUnion): SpellCheckReply {
 
       const [suggestion, score] = entries[0];
       suggestions.push({
-        score: Number(score),
+        score: parseSpellCheckScore(score, preserve, typeMapping),
         suggestion
       });
     }
@@ -93,11 +125,12 @@ export default {
     }
   },
   transformReply: {
-    2: (rawReply: SpellCheckRawReply): SpellCheckReply => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches TransformReply contract
+    2: (rawReply: SpellCheckRawReply, preserve?: any, typeMapping?: TypeMapping): SpellCheckReply => {
       return rawReply.map(([, term, suggestions]) => ({
         term,
         suggestions: suggestions.map(([score, suggestion]) => ({
-          score: Number(score),
+          score: transformDoubleReply[2](score as unknown as BlobStringReply, preserve, typeMapping),
           suggestion
         }))
       }));
@@ -119,7 +152,7 @@ type SpellCheckRawReply = Array<[
 type SpellCheckReply = Array<{
   term: string,
   suggestions: Array<{
-    score: number,
+    score: DoubleReply,
     suggestion: string
   }>
 }>;
