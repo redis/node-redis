@@ -1360,6 +1360,133 @@ describe('Client', () => {
     disableClientSetup: true,
   });
 
+  describe('duplicate overrides', () => {
+    const getCredentials = async ({ options: { credentialsProvider } }: RedisClientType) => {
+      assert.ok(credentialsProvider?.type === 'async-credentials-provider');
+      return credentialsProvider.credentials();
+    };
+
+    it('database replaces the one in the url', () => {
+      const duplicate = RedisClient.create({ url: 'redis://localhost:6379/2' }).duplicate({ database: 5 });
+      assert.equal(duplicate.options.database, 5);
+    });
+
+    it('socket options replace the address in the url', () => {
+      const client = RedisClient.create({ url: 'rediss://localhost:6380' });
+
+      assert.deepEqual(
+        client.duplicate({ socket: { host: 'replica' } }).options.socket,
+        { host: 'replica', port: 6380, tls: true }
+      );
+      // the rest of the address still comes from the url
+      assert.deepEqual(
+        client.duplicate({ socket: { connectTimeout: 1000 } }).options.socket,
+        { host: 'localhost', port: 6380, tls: true, connectTimeout: 1000 }
+      );
+    });
+
+    it('a duplicate of a duplicate keeps the address of the url', () => {
+      const client = RedisClient.create({ url: 'rediss://redis.example:7000/2' }).duplicate();
+
+      const { socket, database } = client.duplicate({ socket: { connectTimeout: 1000 } }).options;
+      assert.deepEqual(socket, { host: 'redis.example', port: 7000, tls: true, connectTimeout: 1000 });
+      assert.equal(database, 2);
+    });
+
+    it('undefined keeps the value of the url', () => {
+      const { socket, database } = RedisClient.create({ url: 'redis://redis.example:7000/2' })
+        .duplicate({ socket: undefined, database: undefined }).options;
+      assert.deepEqual(socket, { host: 'redis.example', port: 7000, tls: false });
+      assert.equal(database, 2);
+    });
+
+    it('a host and a unix socket replace each other', () => {
+      assert.deepEqual(
+        RedisClient.create({ url: 'unix:///tmp/redis.sock' })
+          .duplicate({ socket: { host: 'replica', port: 6380 } }).options.socket,
+        { host: 'replica', port: 6380, tls: false }
+      );
+      assert.deepEqual(
+        RedisClient.create({ url: 'rediss://localhost:6380' })
+          .duplicate({ socket: { path: '/tmp/redis.sock', tls: false } }).options.socket,
+        { path: '/tmp/redis.sock', tls: false }
+      );
+      assert.deepEqual(
+        RedisClient.create({ url: 'unix:///tmp/redis.sock' })
+          .duplicate({ socket: { connectTimeout: 1000, tls: false } }).options.socket,
+        { path: '/tmp/redis.sock', tls: false, connectTimeout: 1000 }
+      );
+    });
+
+    it('url replaces the one of the client', () => {
+      const duplicate = RedisClient.create({ url: 'redis://localhost:6379/2' }).duplicate({
+        url: 'redis://replica:6380/5',
+        socket: { connectTimeout: 1000 }
+      });
+      assert.equal(duplicate.options.database, 5);
+      assert.deepEqual(
+        duplicate.options.socket,
+        { host: 'replica', port: 6380, tls: false, connectTimeout: 1000 }
+      );
+    });
+
+    for (const [name, options] of [
+      ['options', { username: 'user', password: 'secret' }],
+      ['url', { url: 'redis://user:secret@localhost' }]
+    ] as const) {
+      it(`username and password replace the ones in the ${name}`, async () => {
+        const client = RedisClient.create(options);
+
+        assert.deepEqual(
+          await getCredentials(client.duplicate({ username: 'other', password: 'other-secret' })),
+          { username: 'other', password: 'other-secret' }
+        );
+        assert.deepEqual(
+          await getCredentials(client.duplicate({ password: 'new-secret' })),
+          { username: 'user', password: 'new-secret' }
+        );
+        assert.deepEqual(
+          await getCredentials(client.duplicate({ password: '' })),
+          { username: 'user', password: '' }
+        );
+        assert.deepEqual(
+          await getCredentials(client.duplicate()),
+          { username: 'user', password: 'secret' }
+        );
+      });
+    }
+
+    testUtils.testWithClient('are used for the connection', async client => {
+      await client.sendCommand(['ACL', 'SETUSER', 'duplicate-user', 'on', '>password', '~*', '+@all']);
+
+      const { port } = client.options.socket as { port: number },
+        first = await client.duplicate({
+          url: `redis://default:any@127.0.0.1:${port}/2`
+        }).connect();
+
+      try {
+        const second = await first.duplicate({
+          username: 'duplicate-user',
+          password: 'password',
+          database: 5
+        }).connect();
+
+        try {
+          assert.equal(await second.aclWhoAmI(), 'duplicate-user');
+          assert.equal((await second.clientInfo()).db, 5);
+        } finally {
+          second.destroy();
+        }
+      } finally {
+        first.destroy();
+        await client.sendCommand(['ACL', 'DELUSER', 'duplicate-user']);
+      }
+    }, {
+      ...GLOBAL.SERVERS.OPEN,
+      minimumDockerVersion: [6, 2]
+    });
+  });
+
   async function killClient(
     client: RedisClientType<{}, {}, {}, 2, {}>,
     errorClient: RedisClientType<{}, {}, {}, 2, {}> = client
