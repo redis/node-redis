@@ -1446,6 +1446,10 @@ describe('Client', () => {
           { username: 'user', password: 'new-secret' }
         );
         assert.deepEqual(
+          await getCredentials(client.duplicate({ password: '' })),
+          { username: 'user', password: '' }
+        );
+        assert.deepEqual(
           await getCredentials(client.duplicate()),
           { username: 'user', password: 'secret' }
         );

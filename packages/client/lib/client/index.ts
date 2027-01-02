@@ -1318,7 +1318,7 @@ export default class RedisClient<
     }
 
     // `credentialsProvider` wins over `username` and `password`
-    if ((overrides?.username || overrides?.password) && !overrides.credentialsProvider) {
+    if ((overrides?.username ?? overrides?.password) !== undefined && !overrides?.credentialsProvider) {
       options.credentialsProvider = undefined;
     }
 
