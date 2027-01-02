@@ -2,6 +2,15 @@ import { RedisArgument } from './types';
 
 const CRLF = '\r\n';
 
+export function assertEncodableCommand(args: ReadonlyArray<RedisArgument>): void {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (typeof arg !== 'string' && !(arg instanceof Buffer)) {
+      throw new TypeError(`"arguments[${i}]" must be of type "string | Buffer", got ${typeof arg} instead.`);
+    }
+  }
+}
+
 export default function encodeCommand(args: ReadonlyArray<RedisArgument>): ReadonlyArray<RedisArgument> {
   const toWrite: Array<RedisArgument> = [];
 
