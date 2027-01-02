@@ -1,5 +1,5 @@
 import { DoublyLinkedNode, DoublyLinkedList, EmptyAwareSinglyLinkedList } from './linked-list';
-import encodeCommand from '../RESP/encoder';
+import encodeCommand, { assertEncodableCommand } from '../RESP/encoder';
 import { Decoder, PUSH_TYPE_MAPPING, RESP_TYPES } from '../RESP/decoder';
 import { TypeMapping, ReplyUnion, RespVersions, RedisArgument } from '../RESP/types';
 import { ChannelListeners, PubSub, PubSubCommand, PubSubListener, PubSubType, PubSubTypeListeners } from './pub-sub';
@@ -676,10 +676,10 @@ export default class RedisCommandsQueue {
     if (head) {
       const headValue = head.value;
       headValue.onCancel = options.onCancel;
+      headValue.pipeline = options.pipeline;
       if (options.rejectInFlight) {
         headValue.rejectInFlight = true;
         headValue.batchEntries = entries;
-        headValue.pipeline = options.pipeline;
         for (let i = 1; i < entries.length; i++) entries[i].batchHead = headValue;
         RedisCommandsQueue.#beforeSettle(entries[entries.length - 1], () =>
           RedisCommandsQueue.#removeCommandListeners(headValue)
@@ -950,13 +950,36 @@ export default class RedisCommandsQueue {
     while (toSend) {
       let encoded: ReadonlyArray<RedisArgument>;
       try {
+        // Validate every command of a MULTI batch before writing MULTI, so an
+        // invalid argument in a later command never commits a partial transaction
+        // (MULTI + earlier commands + EXEC) on the server.
+        if (toSend.batch === 'head' && !toSend.pipeline) {
+          assertEncodableCommand(toSend.args!);
+          let member = this.#toWrite.head;
+          while (member?.value.batch === 'member' && member.value.chainId === toSend.chainId) {
+            assertEncodableCommand(member.value.args!);
+            member = member.next;
+          }
+        }
         encoded = encodeCommand(toSend.args!);
         // Encode the prelude with its command, so a failure writes neither.
         if (toSend.prelude) {
           encoded = [...encodeCommand(toSend.prelude.args), ...encoded];
         }
       } catch (err) {
-        CommandDeadlines.end(toSend);
+        toSend.rejected = true;
+        RedisCommandsQueue.#removeCommandListeners(toSend);
+        if (toSend.batch === 'head' && !toSend.pipeline) {
+          let member = this.#toWrite.head;
+          while (member?.value.batch === 'member' && member.value.chainId === toSend.chainId) {
+            const next = member.next;
+            member.value.rejected = true;
+            this.#toWrite.remove(member);
+            member.value.reject(err);
+            member = next;
+          }
+          toSend.onCancel?.();
+        }
         toSend.reject(err);
         toSend = this.#toWrite.shift();
         continue;

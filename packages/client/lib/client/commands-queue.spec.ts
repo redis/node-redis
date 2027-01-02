@@ -502,6 +502,30 @@ describe('RedisCommandsQueue', () => {
       assert.strictEqual(drain(queue), GET_B);
     });
 
+    it('removes the abort listener when a command fails to encode', async () => {
+      const queue = createQueue();
+      const controller = new AbortController();
+      const { signal } = controller;
+      let added = 0, removed = 0;
+      const { addEventListener, removeEventListener } = signal;
+      signal.addEventListener = (...args: Parameters<AbortSignal['addEventListener']>) => {
+        added++;
+        addEventListener.apply(signal, args);
+      };
+      signal.removeEventListener = (...args: Parameters<AbortSignal['removeEventListener']>) => {
+        removed++;
+        removeEventListener.apply(signal, args);
+      };
+
+      const failed = track(queue.addCommand(['GET', {} as never], { abortSignal: signal }));
+      assert.strictEqual(drain(queue), '');
+      await wait(0);
+
+      assert.ok(failed.error instanceof TypeError);
+      assert.strictEqual(added, 1);
+      assert.strictEqual(removed, 1);
+    });
+
     it('ignores the old deadline after a maintenance relax to the same value', async () => {
       const queue = createQueue();
       const a = track(queue.addCommand(['GET', 'a'], { timeout: 40 }));
@@ -1116,6 +1140,44 @@ describe('RedisCommandsQueue', () => {
 
       assert.deepStrictEqual(await outcomes(promises), ['RangeError', 'RangeError', 'RangeError']);
       assert.strictEqual(written(queue), '');
+    });
+
+    it('writes nothing and rejects the whole MULTI batch when a member fails to encode', async () => {
+      const queue = createQueue();
+      let cancelled = 0;
+      const controller = new AbortController();
+      const { signal } = controller;
+      let added = 0, removed = 0;
+      const { addEventListener, removeEventListener } = signal;
+      signal.addEventListener = (...args: Parameters<AbortSignal['addEventListener']>) => {
+        added++;
+        addEventListener.apply(signal, args);
+      };
+      signal.removeEventListener = (...args: Parameters<AbortSignal['removeEventListener']>) => {
+        removed++;
+        removeEventListener.apply(signal, args);
+      };
+
+      const promises = queue.addBatch(
+        [
+          { args: ['MULTI'] },
+          { args: ['SET', 'k1', 'v1'] },
+          { args: ['SET', 'k2', 123 as never] },
+          { args: ['EXEC'] }
+        ],
+        {
+          chainId: Symbol('MULTI Chain'),
+          abortSignal: signal,
+          onCancel: () => cancelled++
+        }
+      );
+      queue.addCommand(['PING']).catch(() => {});
+
+      assert.strictEqual(written(queue), '*1\r\n$4\r\nPING\r\n');
+      assert.deepStrictEqual(await outcomes(promises), ['TypeError', 'TypeError', 'TypeError', 'TypeError']);
+      assert.strictEqual(cancelled, 1);
+      assert.strictEqual(added, 1);
+      assert.strictEqual(removed, 1);
     });
 
     it('calls onCancel only for a batch that was never written', async () => {
